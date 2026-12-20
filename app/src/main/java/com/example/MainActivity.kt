@@ -136,6 +136,7 @@ fun NeonChessRoot(
     val arenaState by vm.arenaState.collectAsStateWithLifecycle()
     val analysisState by vm.analysisState.collectAsStateWithLifecycle()
     val bannerMessage by vm.bannerMessage.collectAsStateWithLifecycle()
+    val currentTrack by vm.currentAmbientTrack.collectAsStateWithLifecycle()
 
     var showAppearanceDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -317,7 +318,8 @@ fun NeonChessRoot(
                         onHint = vm::requestPlayHint,
                         onResign = vm::resignPlayGame,
                         onSavePgn = vm::saveCurrentPlayGameToPgn,
-                        onMoveTimeChange = vm::setPlayMoveTimeSec
+                        onLoadFen = vm::loadFenIntoPlay,
+                        onPlayerTimeChange = vm::setPlayerMoveTimeSec
                     )
                     AppTab.ARENA -> ArenaScreen(
                         state = arenaState,
@@ -336,7 +338,10 @@ fun NeonChessRoot(
                         onReset = vm::resetArenaBoard,
                         onFlip = vm::flipArenaBoard,
                         onSelectPly = vm::selectArenaPly,
-                        onMoveTimeChange = vm::setArenaMoveTimeSec
+                        onMoveTimeChange = vm::setArenaMoveTimeSec,
+                        onLoadFen = vm::loadFenIntoArena,
+                        onSaveMatchToLibrary = vm::saveMatchRecordToLibrary,
+                        onAnalyzeMatch = vm::loadMatchRecordIntoAnalysis
                     )
                     AppTab.ANALYSIS -> AnalysisScreen(
                         state = analysisState,
@@ -352,7 +357,8 @@ fun NeonChessRoot(
                         onSquareTapped = vm::onAnalysisSquareTapped,
                         onMoveDrag = vm::onAnalysisMoveDrag,
                         onSelectPly = vm::selectAnalysisPly,
-                        onFlip = vm::flipAnalysisBoard
+                        onFlip = vm::flipAnalysisBoard,
+                        onLoadFen = vm::loadFenIntoAnalysis
                     )
                     AppTab.ENGINES -> EnginesScreen(
                         engines = engines,
@@ -381,8 +387,13 @@ fun NeonChessRoot(
         if (showAppearanceDialog) {
             AppearanceSettingsDialog(
                 settings = settings,
+                currentTrackLabel = currentTrack.label,
+                currentTrackCategory = currentTrack.category,
                 onThemeSelect = vm::setBoardTheme,
                 onIntensityChange = vm::setNeonIntensity,
+                onVolumeChange = vm::setAudioVolume,
+                onNextTrack = vm::skipAmbientTrack,
+                onCracksToggle = vm::setShowCracks,
                 onCoordinatesToggle = vm::setShowCoordinates,
                 onLegalDotsToggle = vm::setShowLegalDots,
                 onSoundToggle = vm::setSoundEnabled,

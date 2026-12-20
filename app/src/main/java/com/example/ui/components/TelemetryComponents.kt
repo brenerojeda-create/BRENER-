@@ -51,9 +51,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import com.example.R
+import com.example.chess.ChessBoard
 import com.example.chess.MoveClassification
 import com.example.chess.MoveRecord
+import com.example.data.MatchRecordEntity
 import com.example.data.UserSettings
 import com.example.engine.EngineInfoLine
 import com.example.engine.EngineProfile
@@ -244,7 +267,7 @@ fun RealTimeStatsPanel(
                 val lF = (wdl.third / 1000f).coerceAtLeast(0.01f)
                 Box(Modifier.weight(wF).fillMaxHeight().background(Color(0xFFE2E8F0)))
                 Box(Modifier.weight(dF).fillMaxHeight().background(Color(0xFF64748B)))
-                Box(Modifier.weight(lF).fillMaxHeight().background(Color(0xFF0F172A)))
+                Box(Modifier.weight(lF).fillMaxHeight().background(Color(0xFFC81E28)))
             }
             if (!compact) {
                 Spacer(Modifier.height(3.dp))
@@ -508,8 +531,13 @@ fun formatNodes(n: Long): String = when {
 @Composable
 fun AppearanceSettingsDialog(
     settings: UserSettings,
+    currentTrackLabel: String,
+    currentTrackCategory: String,
     onThemeSelect: (String) -> Unit,
     onIntensityChange: (Float) -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onNextTrack: () -> Unit,
+    onCracksToggle: (Boolean) -> Unit,
     onCoordinatesToggle: (Boolean) -> Unit,
     onLegalDotsToggle: (Boolean) -> Unit,
     onSoundToggle: (Boolean) -> Unit,
@@ -524,21 +552,27 @@ fun AppearanceSettingsDialog(
         containerColor = Obsidian900,
         title = {
             Text(
-                text = "Estilo Neón y Sonidos",
+                text = "Estilo, Tablero y Sonidos",
                 style = MaterialTheme.typography.titleLarge,
                 color = TextPrimary
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
-                    text = "Color de bordes neón",
+                    text = "Tema del tablero",
                     style = MaterialTheme.typography.titleSmall,
                     color = TextSecondary
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     NeonBoardTheme.entries.forEach { preset ->
                         val selected = preset.id == settings.boardThemeId
@@ -556,13 +590,14 @@ fun AppearanceSettingsDialog(
                                 .clickable { onThemeSelect(preset.id) }
                                 .testTag("theme_${preset.id}")
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 2.dp)) {
                                 Text(
                                     text = preset.label.substringBefore(' '),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = if (selected) preset.borderColor else TextSecondary,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -593,8 +628,97 @@ fun AppearanceSettingsDialog(
                     )
                 }
 
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Volumen general", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                        Text(
+                            "${(settings.audioVolume * 100).toInt()}%",
+                            fontFamily = JetBrainsMonoFamily,
+                            color = activeTheme.accentColor,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Slider(
+                        value = settings.audioVolume,
+                        onValueChange = onVolumeChange,
+                        valueRange = 0.1f..1.0f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = activeTheme.accentColor,
+                            activeTrackColor = activeTheme.accentColor
+                        )
+                    )
+                }
+
+                // Current ambient soundtrack row + random skip
+                Surface(
+                    color = Obsidian800,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, activeTheme.accentColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Pista actual ($currentTrackCategory · sin voz)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = currentTrackLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = activeTheme.accentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            color = activeTheme.accentColor.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .border(1.dp, activeTheme.accentColor.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                .clickable(onClick = onNextTrack)
+                                .testTag("skip_ambient_track_btn")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SkipNext,
+                                    contentDescription = "Cambiar pista",
+                                    tint = activeTheme.accentColor,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(2.dp))
+                                Text(
+                                    text = "Cambiar",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = activeTheme.accentColor
+                                )
+                            }
+                        }
+                    }
+                }
+
+                ToggleRow("Grietas de piso usado", settings.showCracks, onCracksToggle)
                 ToggleRow("Sonidos de movimiento", settings.soundEnabled, onSoundToggle)
-                ToggleRow("Sonido ambiental aleatorio", settings.ambientSoundEnabled, onAmbientToggle)
+                ToggleRow("Música ambiental aleatoria (10 pistas)", settings.ambientSoundEnabled, onAmbientToggle)
                 ToggleRow("Vibración háptica", settings.hapticsEnabled, onHapticsToggle)
                 ToggleRow("Coordenadas (a-h, 1-8)", settings.showCoordinates, onCoordinatesToggle)
                 ToggleRow("Indicadores de jugadas legales", settings.showLegalDots, onLegalDotsToggle)
@@ -603,6 +727,324 @@ fun AppearanceSettingsDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text("Listo", color = activeTheme.accentColor, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+fun FenPasteDialog(
+    currentFen: String,
+    modeLabel: String,
+    onLoadFen: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val activeTheme = LocalBoardTheme.current
+    val clipboard = LocalClipboardManager.current
+    var fenInput by remember { mutableStateOf("") }
+    var copiedFeedback by remember { mutableStateOf(false) }
+
+    val trimmed = fenInput.trim()
+    val isValidFen = remember(trimmed) {
+        if (trimmed.isEmpty()) false
+        else ChessBoard().loadFen(trimmed)
+    }
+
+    val presets = listOf(
+        "Inicial" to ChessBoard.STARTING_FEN,
+        "Final R+P" to "8/4k3/8/8/4P3/4K3/8/8 w - - 0 1",
+        "Mate en 2" to "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4"
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Obsidian900,
+        title = {
+            Text(
+                text = "Posición FEN · $modeLabel",
+                style = MaterialTheme.typography.titleLarge,
+                color = TextPrimary
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("FEN actual:", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                Surface(
+                    color = Obsidian800,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Obsidian700, RoundedCornerShape(8.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = currentFen,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            color = TextPrimary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        TextButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(currentFen))
+                                copiedFeedback = true
+                            },
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Copiar FEN", tint = activeTheme.accentColor, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (copiedFeedback) "Copiado" else "Copiar", color = activeTheme.accentColor, fontSize = 11.sp)
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = fenInput,
+                    onValueChange = { fenInput = it },
+                    label = { Text("Pegar FEN universal") },
+                    placeholder = { Text("rnbqkbnr/pppppppp/...", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp) },
+                    singleLine = false,
+                    maxLines = 3,
+                    isError = trimmed.isNotEmpty() && !isValidFen,
+                    supportingText = {
+                        when {
+                            trimmed.isEmpty() -> Text("Pega cualquier FEN o toca un ejemplo rápido.", color = TextMuted)
+                            isValidFen -> Text("FEN válido ✓", color = NeonEmerald)
+                            else -> Text("FEN inválido. Verifica las 8 filas y el turno.", color = NeonCrimson)
+                        }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = activeTheme.accentColor,
+                        unfocusedBorderColor = Obsidian700,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        focusedLabelColor = activeTheme.accentColor,
+                        unfocusedLabelColor = TextSecondary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("fen_input_field")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                            if (pasted.isNotEmpty()) fenInput = pasted
+                        },
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("Pegar", color = activeTheme.accentColor, fontSize = 12.sp)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        presets.forEach { (label, fen) ->
+                            Surface(
+                                color = Obsidian800,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .border(1.dp, Obsidian700, RoundedCornerShape(8.dp))
+                                    .clickable { fenInput = fen }
+                                    .padding(horizontal = 10.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(label, style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar", color = TextSecondary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (isValidFen) {
+                        onLoadFen(trimmed)
+                        onDismiss()
+                    }
+                },
+                enabled = isValidFen,
+                colors = ButtonDefaults.buttonColors(containerColor = activeTheme.accentColor, contentColor = Obsidian950),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("fen_load_confirm_btn")
+            ) {
+                Text("Cargar FEN", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+fun MatchPgnDialog(
+    record: MatchRecordEntity,
+    onSaveToLibrary: () -> Unit,
+    onAnalyze: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val activeTheme = LocalBoardTheme.current
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Obsidian900,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "${record.engineWhiteName} vs ${record.engineBlackName}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Resultado: ${record.result} · ${record.movesCount} jugadas · ${record.moveTimeSec}s/jug",
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 11.sp,
+                    color = NeonAmber
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    color = Obsidian950,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 260.dp)
+                        .border(1.dp, Obsidian700, RoundedCornerShape(10.dp))
+                ) {
+                    Text(
+                        text = record.rawPgn.ifBlank { "(Sin jugadas registradas en este duelo)" },
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = TextPrimary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(10.dp)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        color = Obsidian800,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .border(1.dp, activeTheme.accentColor.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                clipboard.setText(AnnotatedString(record.rawPgn))
+                                copied = true
+                            }
+                            .testTag("match_pgn_copy_btn")
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Copiar PGN", tint = activeTheme.accentColor, modifier = Modifier.size(16.dp))
+                            Text(if (copied) "Copiado" else "Copiar", fontSize = 10.sp, color = TextPrimary, maxLines = 1)
+                        }
+                    }
+                    Surface(
+                        color = Obsidian800,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .border(1.dp, Obsidian700, RoundedCornerShape(10.dp))
+                            .clickable {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "${record.engineWhiteName} vs ${record.engineBlackName} (${record.result})")
+                                    putExtra(Intent.EXTRA_TEXT, record.rawPgn)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Compartir PGN"))
+                            }
+                            .testTag("match_pgn_share_btn")
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            Icon(Icons.Default.Share, contentDescription = "Compartir PGN", tint = TextPrimary, modifier = Modifier.size(16.dp))
+                            Text("Compartir", fontSize = 10.sp, color = TextPrimary, maxLines = 1)
+                        }
+                    }
+                    Surface(
+                        color = Obsidian800,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .border(1.dp, NeonAmber.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                onSaveToLibrary()
+                                onDismiss()
+                            }
+                            .testTag("match_pgn_save_btn")
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            Icon(Icons.Default.BookmarkAdd, contentDescription = "Guardar en PGN", tint = NeonAmber, modifier = Modifier.size(16.dp))
+                            Text("Guardar", fontSize = 10.sp, color = TextPrimary, maxLines = 1)
+                        }
+                    }
+                    Surface(
+                        color = Obsidian800,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .border(1.dp, NeonEmerald.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                onAnalyze()
+                                onDismiss()
+                            }
+                            .testTag("match_pgn_analyze_btn")
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            Icon(Icons.Default.Analytics, contentDescription = "Analizar duelo", tint = NeonEmerald, modifier = Modifier.size(16.dp))
+                            Text("Analizar", fontSize = 10.sp, color = TextPrimary, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cerrar", color = activeTheme.accentColor, fontWeight = FontWeight.Bold)
             }
         }
     )

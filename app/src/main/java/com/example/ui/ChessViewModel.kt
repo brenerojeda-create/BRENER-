@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.NeonChessApp
+import com.example.audio.AmbientTrack
 import com.example.chess.BoardSnapshot
 import com.example.chess.ChessBoard
 import com.example.chess.ChessMove
@@ -69,7 +70,9 @@ data class PlayModeUiState(
     val isEngineThinking: Boolean = false,
     val engineInfo: EngineInfoLine? = null,
     val hintArrowUci: String? = null,
-    val resignResult: String? = null
+    val resignResult: String? = null,
+    val playerRemainingSec: Int = 20,
+    val timeoutResult: String? = null
 )
 
 data class ArenaModeUiState(
@@ -151,25 +154,47 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     private val sessionCache = mutableMapOf<String, ChessEngineSession>()
     private var playEngineJob: Job? = null
     private var playHintJob: Job? = null
+    private var playerTimerJob: Job? = null
     private var arenaJob: Job? = null
     private var analysisJob: Job? = null
     private var sweepJob: Job? = null
+
+    val currentAmbientTrack: StateFlow<AmbientTrack> = sound.currentTrack
 
     init {
         viewModelScope.launch {
             repository.ensureSeedData()
             // Initialize audio settings flow sync
             preferences.settingsFlow.collect { s ->
+                val prevPlayerLimit = soundLastPlayerTimeSec
+                soundLastPlayerTimeSec = s.playerMoveTimeSec
                 sound.soundEnabled = s.soundEnabled
                 sound.ambientEnabled = s.ambientSoundEnabled
+                sound.audioVolume = s.audioVolume
                 sound.hapticsEnabled = s.hapticsEnabled
                 sound.updateAmbientState()
+                if (prevPlayerLimit != s.playerMoveTimeSec &&
+                    _playState.value.game.moves.isEmpty() &&
+                    !_playState.value.isEngineThinking &&
+                    _playState.value.resignResult == null &&
+                    _playState.value.timeoutResult == null
+                ) {
+                    _playState.update { it.copy(playerRemainingSec = s.playerMoveTimeSec) }
+                }
             }
         }
     }
 
+    private var soundLastPlayerTimeSec: Int = -1
+
     fun selectTab(tab: AppTab) {
+        val prev = _activeTab.value
         _activeTab.value = tab
+        if (prev == AppTab.PLAY && tab != AppTab.PLAY) {
+            cancelPlayerTimer()
+        } else if (prev != AppTab.PLAY && tab == AppTab.PLAY) {
+            maybeResumePlayerTimer()
+        }
     }
 
     fun clearBanner() {
@@ -232,13 +257,37 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     // region Settings & Preferences
     fun setBoardTheme(id: String) = viewModelScope.launch { preferences.setBoardTheme(id) }
     fun setNeonIntensity(v: Float) = viewModelScope.launch { preferences.setNeonIntensity(v) }
+    fun setShowCracks(v: Boolean) = viewModelScope.launch { preferences.setShowCracks(v) }
     fun setShowCoordinates(v: Boolean) = viewModelScope.launch { preferences.setShowCoordinates(v) }
     fun setShowLegalDots(v: Boolean) = viewModelScope.launch { preferences.setShowLegalDots(v) }
     fun setSoundEnabled(v: Boolean) = viewModelScope.launch { preferences.setSoundEnabled(v) }
     fun setAmbientSoundEnabled(v: Boolean) = viewModelScope.launch { preferences.setAmbientSoundEnabled(v) }
+    fun setAudioVolume(v: Float) {
+        sound.audioVolume = v.coerceIn(0.1f, 1.0f)
+        viewModelScope.launch { preferences.setAudioVolume(v) }
+    }
+    fun skipAmbientTrack() { sound.skipToRandomTrack() }
     fun setHapticsEnabled(v: Boolean) = viewModelScope.launch { preferences.setHapticsEnabled(v) }
-    fun setAppInForeground(active: Boolean) { sound.setForeground(active) }
+    fun setAppInForeground(active: Boolean) {
+        sound.setForeground(active)
+        if (!active) cancelPlayerTimer() else if (_activeTab.value == AppTab.PLAY) maybeResumePlayerTimer()
+    }
     fun setPlayMoveTimeSec(sec: Int) = viewModelScope.launch { preferences.setPlayMoveTimeSec(sec) }
+    fun setPlayerMoveTimeSec(sec: Int) {
+        viewModelScope.launch { preferences.setPlayerMoveTimeSec(sec) }
+        _playState.update { it.copy(playerRemainingSec = sec) }
+        if (sec <= 0) {
+            cancelPlayerTimer()
+        } else if (_activeTab.value == AppTab.PLAY &&
+            !_playState.value.isEngineThinking &&
+            !_playState.value.game.snapshot.status.isOver &&
+            _playState.value.resignResult == null &&
+            _playState.value.timeoutResult == null &&
+            _playState.value.game.snapshot.sideToMove == _playState.value.playerColor
+        ) {
+            resetAndStartPlayerTimer(sec)
+        }
+    }
     fun setArenaMoveTimeSec(sec: Int) = viewModelScope.launch { preferences.setArenaMoveTimeSec(sec) }
     fun setAnalysisMoveTimeSec(sec: Int) = viewModelScope.launch { preferences.setAnalysisMoveTimeSec(sec) }
     fun setAnalysisMultiPv(pv: Int) = viewModelScope.launch {
@@ -255,12 +304,71 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     // endregion
 
     // region Play vs Engine Mode
+    private fun cancelPlayerTimer() {
+        playerTimerJob?.cancel()
+        playerTimerJob = null
+    }
+
+    private fun resetAndStartPlayerTimer(overrideSec: Int? = null) {
+        cancelPlayerTimer()
+        val limit = overrideSec ?: settings.value.playerMoveTimeSec
+        _playState.update { it.copy(playerRemainingSec = limit) }
+        if (limit <= 0) return
+        val st = _playState.value
+        if (st.isEngineThinking || st.resignResult != null || st.timeoutResult != null) return
+        if (st.game.snapshot.status.isOver || st.game.snapshot.sideToMove != st.playerColor) return
+        if (_activeTab.value != AppTab.PLAY) return
+        startPlayerTimerLoop(limit)
+    }
+
+    private fun maybeResumePlayerTimer() {
+        val st = _playState.value
+        if (settings.value.playerMoveTimeSec <= 0) return
+        if (st.isEngineThinking || st.resignResult != null || st.timeoutResult != null) return
+        if (st.game.snapshot.status.isOver || st.game.snapshot.sideToMove != st.playerColor) return
+        if (playerTimerJob?.isActive == true) return
+        val startAt = st.playerRemainingSec.takeIf { it > 0 } ?: settings.value.playerMoveTimeSec
+        startPlayerTimerLoop(startAt)
+    }
+
+    private fun startPlayerTimerLoop(startSeconds: Int) {
+        cancelPlayerTimer()
+        playerTimerJob = viewModelScope.launch {
+            var remaining = startSeconds
+            _playState.update { it.copy(playerRemainingSec = remaining) }
+            while (remaining > 0) {
+                delay(1000L)
+                val cur = _playState.value
+                if (cur.isEngineThinking || cur.resignResult != null || cur.timeoutResult != null ||
+                    cur.game.snapshot.status.isOver || cur.game.snapshot.sideToMove != cur.playerColor ||
+                    _activeTab.value != AppTab.PLAY
+                ) {
+                    return@launch
+                }
+                remaining -= 1
+                _playState.update { it.copy(playerRemainingSec = remaining) }
+            }
+            val finalSt = _playState.value
+            if (!finalSt.isEngineThinking && finalSt.resignResult == null &&
+                finalSt.timeoutResult == null && !finalSt.game.snapshot.status.isOver
+            ) {
+                val winner = if (finalSt.playerColor == PieceColor.WHITE) "Rojas (Motor)" else "Claras (Motor)"
+                sound.playGameOver()
+                _playState.update {
+                    it.copy(timeoutResult = "Tiempo agotado · Ganan $winner")
+                }
+            }
+        }
+    }
+
     fun startNewPlayGame(playerColor: PieceColor = _playState.value.playerColor, startFen: String = ChessBoard.STARTING_FEN, title: String = "Partida vs Motor") {
         playEngineJob?.cancel()
         playHintJob?.cancel()
+        cancelPlayerTimer()
         val board = ChessBoard()
         if (!board.loadFen(startFen)) board.reset()
 
+        val limit = settings.value.playerMoveTimeSec
         _playState.value = PlayModeUiState(
             game = GameSessionState(
                 initialFen = board.toFen(),
@@ -268,7 +376,8 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 flipped = playerColor == PieceColor.BLACK,
                 title = title
             ),
-            playerColor = playerColor
+            playerColor = playerColor,
+            playerRemainingSec = limit
         )
 
         viewModelScope.launch {
@@ -277,6 +386,8 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (board.sideToMove != playerColor) {
                 triggerPlayEngineMove()
+            } else {
+                resetAndStartPlayerTimer()
             }
         }
     }
@@ -287,7 +398,8 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resignPlayGame() {
         playEngineJob?.cancel()
-        val winner = if (_playState.value.playerColor == PieceColor.WHITE) "Negras (Motor)" else "Blancas (Motor)"
+        cancelPlayerTimer()
+        val winner = if (_playState.value.playerColor == PieceColor.WHITE) "Rojas (Motor)" else "Claras (Motor)"
         sound.playGameOver()
         _playState.update {
             it.copy(
@@ -300,6 +412,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     fun undoPlayMove() {
         playEngineJob?.cancel()
         playHintJob?.cancel()
+        cancelPlayerTimer()
         val current = _playState.value
         if (current.game.moves.isEmpty()) return
         val dropCount = if (current.isEngineThinking || current.game.snapshot.sideToMove != current.playerColor) 1 else 2
@@ -318,14 +431,17 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 ),
                 isEngineThinking = false,
                 hintArrowUci = null,
-                resignResult = null
+                resignResult = null,
+                timeoutResult = null,
+                playerRemainingSec = settings.value.playerMoveTimeSec
             )
         }
+        resetAndStartPlayerTimer()
     }
 
     fun onPlaySquareTapped(sq: Int) {
         val state = _playState.value
-        if (state.isEngineThinking || state.resignResult != null) return
+        if (state.isEngineThinking || state.resignResult != null || state.timeoutResult != null) return
         if (state.game.snapshot.status.isOver) return
         if (state.game.snapshot.sideToMove != state.playerColor) return
 
@@ -361,7 +477,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onPlayMoveDrag(fromSq: Int, toSq: Int) {
         val state = _playState.value
-        if (state.isEngineThinking || state.resignResult != null || state.game.snapshot.status.isOver) return
+        if (state.isEngineThinking || state.resignResult != null || state.timeoutResult != null || state.game.snapshot.status.isOver) return
         if (state.game.snapshot.sideToMove != state.playerColor) return
         val board = rebuildBoard(state.game.initialFen, state.game.moves.take(state.game.currentPly))
         val matching = board.legalMovesFrom(fromSq).filter { it.to == toSq }
@@ -420,15 +536,19 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (!snap.status.isOver && snap.sideToMove != current.playerColor) {
+            cancelPlayerTimer()
             triggerPlayEngineMove()
+        } else {
+            cancelPlayerTimer()
         }
     }
 
     fun requestPlayHint() {
         val state = _playState.value
-        if (state.isEngineThinking || state.game.snapshot.status.isOver) return
+        if (state.isEngineThinking || state.game.snapshot.status.isOver || state.resignResult != null || state.timeoutResult != null) return
         val engineProfile = primaryEngine() ?: return
         playHintJob?.cancel()
+        cancelPlayerTimer()
         playHintJob = viewModelScope.launch {
             _playState.update { it.copy(isEngineThinking = true) }
             val session = getOrCreateSession(engineProfile)
@@ -448,17 +568,19 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                     hintArrowUci = result.bestMoveUci
                 )
             }
+            maybeResumePlayerTimer()
         }
     }
 
     private fun triggerPlayEngineMove() {
         val engineProfile = primaryEngine() ?: return
         playEngineJob?.cancel()
+        cancelPlayerTimer()
         playEngineJob = viewModelScope.launch {
             _playState.update { it.copy(isEngineThinking = true, hintArrowUci = null) }
             val session = getOrCreateSession(engineProfile)
             val fen = _playState.value.game.snapshot.fen
-            val moveTimeMs = settings.value.playMoveTimeSec * 1000L
+            val moveTimeMs = 3000L
 
             val result = session.search(
                 fen = fen,
@@ -500,6 +622,9 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                         isEngineThinking = false
                     )
                 }
+                if (!snap.status.isOver) {
+                    resetAndStartPlayerTimer()
+                }
             } else {
                 _playState.update { it.copy(isEngineThinking = false) }
             }
@@ -517,12 +642,96 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             white = if (state.playerColor == PieceColor.WHITE) "Jugador" else (primaryEngine()?.name ?: "Motor"),
             black = if (state.playerColor == PieceColor.BLACK) "Jugador" else (primaryEngine()?.name ?: "Motor"),
             game = state.game,
-            resignResult = state.resignResult
+            resignResult = state.timeoutResult ?: state.resignResult
         )
         PgnParser.parseSingle(pgn)?.let {
             repository.savePgnGame(it)
             _bannerMessage.value = "Partida guardada en tu biblioteca PGN."
         }
+    }
+
+    fun loadFenIntoPlay(fen: String) {
+        val board = ChessBoard()
+        if (!board.loadFen(fen.trim())) {
+            _bannerMessage.value = "FEN inválido."
+            return
+        }
+        startNewPlayGame(
+            playerColor = board.sideToMove,
+            startFen = board.toFen(),
+            title = "Posición FEN"
+        )
+        _bannerMessage.value = "FEN cargado en Jugar (tu turno)."
+    }
+
+    fun loadFenIntoArena(fen: String) {
+        val board = ChessBoard()
+        if (!board.loadFen(fen.trim())) {
+            _bannerMessage.value = "FEN inválido."
+            return
+        }
+        stopArenaMatch()
+        val normalized = board.toFen()
+        _arenaState.update {
+            it.copy(
+                game = GameSessionState(
+                    initialFen = normalized,
+                    snapshot = board.snapshot(),
+                    title = "Duelo desde FEN"
+                ),
+                whiteInfo = null,
+                blackInfo = null,
+                startFromLoadedFen = true,
+                statusBanner = "FEN cargado · Pulsa Iniciar duelo"
+            )
+        }
+        _bannerMessage.value = "FEN cargado en Duelo UCI."
+    }
+
+    fun loadFenIntoAnalysis(fen: String) {
+        val board = ChessBoard()
+        if (!board.loadFen(fen.trim())) {
+            _bannerMessage.value = "FEN inválido."
+            return
+        }
+        stopAnalysis()
+        val normalized = board.toFen()
+        _analysisState.update {
+            it.copy(
+                game = GameSessionState(
+                    initialFen = normalized,
+                    snapshot = board.snapshot(),
+                    title = "Análisis FEN"
+                ),
+                lines = emptyList()
+            )
+        }
+        _bannerMessage.value = "FEN cargado en Análisis."
+    }
+
+    fun saveMatchRecordToLibrary(record: MatchRecordEntity) = viewModelScope.launch {
+        val parsed = PgnParser.parseSingle(record.rawPgn)
+        if (parsed != null) {
+            repository.savePgnGame(parsed)
+            _bannerMessage.value = "Duelo guardado en tu biblioteca PGN."
+        } else {
+            _bannerMessage.value = "El registro no contiene un PGN válido."
+        }
+    }
+
+    fun loadMatchRecordIntoAnalysis(record: MatchRecordEntity) {
+        val parsed = PgnParser.parseSingle(record.rawPgn)
+        if (parsed == null) {
+            _bannerMessage.value = "No se pudo abrir el PGN de este duelo."
+            return
+        }
+        stopAnalysis()
+        val session = buildGameSessionFromPgn(parsed)
+        _analysisState.update {
+            it.copy(game = session, lines = emptyList())
+        }
+        _activeTab.value = AppTab.ANALYSIS
+        _bannerMessage.value = "Duelo cargado en Análisis (${parsed.sanMoves.size} medias jugadas)."
     }
     // endregion
 
@@ -1150,6 +1359,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        cancelPlayerTimer()
         sound.setForeground(false)
         sessionCache.values.forEach { it.shutdown() }
         sessionCache.clear()

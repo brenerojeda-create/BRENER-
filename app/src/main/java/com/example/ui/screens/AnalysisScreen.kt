@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.AutoGraph
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.FirstPage
 import androidx.compose.material.icons.filled.LastPage
 import androidx.compose.material.icons.filled.PlayArrow
@@ -37,7 +38,10 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +56,7 @@ import com.example.engine.EngineProfile
 import com.example.ui.AnalysisModeUiState
 import com.example.ui.components.BoardArrow
 import com.example.ui.components.EvalHistoryGraph
+import com.example.ui.components.FenPasteDialog
 import com.example.ui.components.HorizontalEvalBar
 import com.example.ui.components.MoveListStrip
 import com.example.ui.components.NeonChessBoard
@@ -87,10 +92,12 @@ fun AnalysisScreen(
     onMoveDrag: (Int, Int) -> Unit,
     onSelectPly: (Int) -> Unit,
     onFlip: () -> Unit,
+    onLoadFen: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeEngine = if (state.selectedEngineSlot == 1) engine1 else engine2
     val accent = if (state.selectedEngineSlot == 1) NeonCyan else NeonViolet
+    var showFenDialog by remember { mutableStateOf(false) }
 
     val pvArrows = remember(state.lines) {
         val colors = listOf(NeonEmerald, NeonCyan, NeonViolet)
@@ -149,7 +156,7 @@ fun AnalysisScreen(
                 mateWhite = topLine?.mateInWhite ?: currentMoveRec?.mateWhite
             )
 
-            // Interactive Board with MultiPV Arrows
+            // Interactive Board with MultiPV Arrows (full width, un-shrunk)
             NeonChessBoard(
                 snapshot = state.game.snapshot,
                 selectedSquare = state.game.selectedSquare,
@@ -159,6 +166,7 @@ fun AnalysisScreen(
                 neonIntensity = settings.neonIntensity,
                 showCoordinates = settings.showCoordinates,
                 showLegalDots = settings.showLegalDots,
+                showCracks = settings.showCracks,
                 arrows = pvArrows,
                 onSquareTapped = onSquareTapped,
                 onMoveDrag = onMoveDrag,
@@ -234,6 +242,7 @@ fun AnalysisScreen(
                 ActionPillButton(Icons.Default.ChevronLeft, "Ant", TextPrimary, { onSelectPly(state.game.currentPly - 1) }, Modifier.weight(1f))
                 ActionPillButton(Icons.Default.ChevronRight, "Sig", TextPrimary, { onSelectPly(state.game.currentPly + 1) }, Modifier.weight(1f))
                 ActionPillButton(Icons.Default.LastPage, "Fin", TextPrimary, { onSelectPly(state.game.moves.size) }, Modifier.weight(1f))
+                ActionPillButton(Icons.Default.ContentPaste, "FEN", accent, { showFenDialog = true }, Modifier.weight(1f).testTag("analysis_fen_btn"))
                 ActionPillButton(Icons.Default.SwapVert, "Girar", TextPrimary, onFlip, Modifier.weight(1f))
             }
 
@@ -408,6 +417,15 @@ fun AnalysisScreen(
 
             Spacer(Modifier.height(12.dp))
         }
+    }
+
+    if (showFenDialog) {
+        FenPasteDialog(
+            currentFen = state.game.snapshot.fen,
+            modeLabel = "Análisis",
+            onLoadFen = onLoadFen,
+            onDismiss = { showFenDialog = false }
+        )
     }
 }
 

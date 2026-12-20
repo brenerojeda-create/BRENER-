@@ -13,14 +13,17 @@ import kotlinx.coroutines.flow.map
 private val Context.dataStore by preferencesDataStore(name = "neon_chess_prefs")
 
 data class UserSettings(
-    val boardThemeId: String = "cyan",
+    val boardThemeId: String = "celeste",
     val neonIntensity: Float = 0.85f,
+    val showCracks: Boolean = true,
     val showCoordinates: Boolean = true,
     val showLegalDots: Boolean = true,
     val soundEnabled: Boolean = true,
     val ambientSoundEnabled: Boolean = true,
+    val audioVolume: Float = 0.82f,
     val hapticsEnabled: Boolean = true,
     val playMoveTimeSec: Int = 3,
+    val playerMoveTimeSec: Int = 20,
     val arenaMoveTimeSec: Int = 14,
     val analysisMoveTimeSec: Int = 6,
     val analysisMultiPv: Int = 2,
@@ -33,12 +36,15 @@ class AppPreferences(private val context: Context) {
     private object Keys {
         val BOARD_THEME = stringPreferencesKey("board_theme")
         val NEON_INTENSITY = floatPreferencesKey("neon_intensity")
+        val SHOW_CRACKS = booleanPreferencesKey("show_cracks")
         val SHOW_COORDS = booleanPreferencesKey("show_coords")
         val SHOW_LEGAL_DOTS = booleanPreferencesKey("show_legal_dots")
         val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
         val AMBIENT_SOUND_ENABLED = booleanPreferencesKey("ambient_sound_enabled")
+        val AUDIO_VOLUME = floatPreferencesKey("audio_volume")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val PLAY_TIME = intPreferencesKey("play_move_time_sec")
+        val PLAYER_TURN_TIME = intPreferencesKey("player_turn_time_sec")
         val ARENA_TIME = intPreferencesKey("arena_move_time_sec")
         val ANALYSIS_TIME = intPreferencesKey("analysis_move_time_sec")
         val ANALYSIS_MULTIPV = intPreferencesKey("analysis_multipv")
@@ -49,14 +55,17 @@ class AppPreferences(private val context: Context) {
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
         UserSettings(
-            boardThemeId = prefs[Keys.BOARD_THEME] ?: "cyan",
+            boardThemeId = prefs[Keys.BOARD_THEME] ?: "celeste",
             neonIntensity = prefs[Keys.NEON_INTENSITY] ?: 0.85f,
+            showCracks = prefs[Keys.SHOW_CRACKS] ?: true,
             showCoordinates = prefs[Keys.SHOW_COORDS] ?: true,
             showLegalDots = prefs[Keys.SHOW_LEGAL_DOTS] ?: true,
             soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
             ambientSoundEnabled = prefs[Keys.AMBIENT_SOUND_ENABLED] ?: true,
+            audioVolume = prefs[Keys.AUDIO_VOLUME] ?: 0.82f,
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
             playMoveTimeSec = prefs[Keys.PLAY_TIME] ?: 3,
+            playerMoveTimeSec = prefs[Keys.PLAYER_TURN_TIME] ?: 20,
             arenaMoveTimeSec = prefs[Keys.ARENA_TIME] ?: 14,
             analysisMoveTimeSec = prefs[Keys.ANALYSIS_TIME] ?: 6,
             analysisMultiPv = prefs[Keys.ANALYSIS_MULTIPV] ?: 2,
@@ -68,12 +77,15 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setBoardTheme(id: String) = context.dataStore.edit { it[Keys.BOARD_THEME] = id }
     suspend fun setNeonIntensity(value: Float) = context.dataStore.edit { it[Keys.NEON_INTENSITY] = value.coerceIn(0.2f, 1.0f) }
+    suspend fun setShowCracks(show: Boolean) = context.dataStore.edit { it[Keys.SHOW_CRACKS] = show }
     suspend fun setShowCoordinates(show: Boolean) = context.dataStore.edit { it[Keys.SHOW_COORDS] = show }
     suspend fun setShowLegalDots(show: Boolean) = context.dataStore.edit { it[Keys.SHOW_LEGAL_DOTS] = show }
     suspend fun setSoundEnabled(enabled: Boolean) = context.dataStore.edit { it[Keys.SOUND_ENABLED] = enabled }
     suspend fun setAmbientSoundEnabled(enabled: Boolean) = context.dataStore.edit { it[Keys.AMBIENT_SOUND_ENABLED] = enabled }
+    suspend fun setAudioVolume(volume: Float) = context.dataStore.edit { it[Keys.AUDIO_VOLUME] = volume.coerceIn(0.1f, 1.0f) }
     suspend fun setHapticsEnabled(enabled: Boolean) = context.dataStore.edit { it[Keys.HAPTICS_ENABLED] = enabled }
     suspend fun setPlayMoveTimeSec(sec: Int) = context.dataStore.edit { it[Keys.PLAY_TIME] = sec.coerceIn(1, 60) }
+    suspend fun setPlayerMoveTimeSec(sec: Int) = context.dataStore.edit { it[Keys.PLAYER_TURN_TIME] = sec.coerceIn(0, 600) } // 0 = sin límite
     suspend fun setArenaMoveTimeSec(sec: Int) = context.dataStore.edit { it[Keys.ARENA_TIME] = sec.coerceIn(1, 60) }
     suspend fun setAnalysisMoveTimeSec(sec: Int) = context.dataStore.edit { it[Keys.ANALYSIS_TIME] = sec.coerceIn(1, 60) }
     suspend fun setAnalysisMultiPv(pv: Int) = context.dataStore.edit { it[Keys.ANALYSIS_MULTIPV] = pv.coerceIn(1, 3) }

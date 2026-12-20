@@ -18,6 +18,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -54,7 +56,9 @@ import com.example.data.UserSettings
 import com.example.engine.EngineProfile
 import com.example.ui.ArenaModeUiState
 import com.example.ui.components.EvalHistoryGraph
+import com.example.ui.components.FenPasteDialog
 import com.example.ui.components.HorizontalEvalBar
+import com.example.ui.components.MatchPgnDialog
 import com.example.ui.components.MoveListStrip
 import com.example.ui.components.NeonChessBoard
 import com.example.ui.components.RealTimeStatsPanel
@@ -92,9 +96,14 @@ fun ArenaScreen(
     onFlip: () -> Unit,
     onSelectPly: (Int) -> Unit,
     onMoveTimeChange: (Int) -> Unit,
+    onLoadFen: (String) -> Unit,
+    onSaveMatchToLibrary: (MatchRecordEntity) -> Unit,
+    onAnalyzeMatch: (MatchRecordEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val boardTheme = LocalBoardTheme.current
+    var showFenDialog by remember { mutableStateOf(false) }
+    var selectedMatch by remember { mutableStateOf<MatchRecordEntity?>(null) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -123,7 +132,7 @@ fun ArenaScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         EngineDropdownPill(
-                            label = "BLANCAS",
+                            label = "CLARAS",
                             selected = whiteEngine,
                             engines = engines,
                             accent = NeonCyan,
@@ -144,10 +153,10 @@ fun ArenaScreen(
                             }
                         }
                         EngineDropdownPill(
-                            label = "NEGRAS",
+                            label = "ROJAS",
                             selected = blackEngine,
                             engines = engines,
-                            accent = NeonViolet,
+                            accent = Color(0xFFEF4444),
                             onSelect = onSelectBlackEngine,
                             modifier = Modifier.weight(1f)
                         )
@@ -186,7 +195,7 @@ fun ArenaScreen(
                 mateWhite = activeInfo?.mateInWhite
             )
 
-            // Neon Chessboard
+            // Neon Chessboard (un-shrunk for tablets)
             NeonChessBoard(
                 snapshot = state.game.snapshot,
                 selectedSquare = null,
@@ -196,6 +205,7 @@ fun ArenaScreen(
                 neonIntensity = settings.neonIntensity,
                 showCoordinates = settings.showCoordinates,
                 showLegalDots = false,
+                showCracks = settings.showCracks,
                 onSquareTapped = {},
                 onMoveDrag = { _, _ -> },
                 modifier = Modifier.fillMaxWidth()
@@ -242,9 +252,10 @@ fun ArenaScreen(
                         Text("Pausar", fontWeight = FontWeight.Bold)
                     }
                 }
-                ActionPillButton(Icons.Default.SkipNext, "Paso", NeonCyan, onStep, Modifier.weight(0.9f))
-                ActionPillButton(Icons.Default.Stop, "Parar", Color(0xFFFF3D71), onStop, Modifier.weight(0.9f))
-                ActionPillButton(Icons.Default.Refresh, "Reset", TextPrimary, onReset, Modifier.weight(0.9f))
+                ActionPillButton(Icons.Default.SkipNext, "Paso", NeonCyan, onStep, Modifier.weight(0.85f))
+                ActionPillButton(Icons.Default.Stop, "Parar", Color(0xFFFF3D71), onStop, Modifier.weight(0.85f))
+                ActionPillButton(Icons.Default.ContentPaste, "FEN", boardTheme.accentColor, { showFenDialog = true }, Modifier.weight(0.8f).testTag("arena_fen_btn"))
+                ActionPillButton(Icons.Default.Refresh, "Reset", TextPrimary, onReset, Modifier.weight(0.8f))
                 ActionPillButton(Icons.Default.SwapVert, "Girar", TextPrimary, onFlip, Modifier.weight(0.8f))
             }
 
@@ -312,25 +323,38 @@ fun ArenaScreen(
                 onSelectPly = onSelectPly
             )
 
-            // Recent match results
+            // Recent match results (tap to inspect/copy/share/analyze PGN)
             if (recentMatches.isNotEmpty()) {
-                Text(
-                    text = "Historial de duelos recientes",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextSecondary
-                )
-                recentMatches.take(5).forEach { rec ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Historial de duelos recientes",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = "Toca para ver PGN",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = boardTheme.accentColor
+                    )
+                }
+                recentMatches.take(8).forEach { rec ->
                     Surface(
                         color = Obsidian800,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(1.dp, Obsidian700, RoundedCornerShape(10.dp))
+                            .clickable { selectedMatch = rec }
+                            .testTag("arena_match_record_${rec.id}")
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -343,18 +367,30 @@ fun ArenaScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${rec.movesCount} jugadas · ${rec.moveTimeSec}s/jug",
+                                    text = "${rec.movesCount} jugadas · ${rec.moveTimeSec}s/jug · Ver PGN",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextMuted
                                 )
                             }
-                            Text(
-                                text = rec.result,
-                                fontFamily = JetBrainsMonoFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                color = NeonAmber
-                            )
+                            Spacer(Modifier.width(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Description,
+                                    contentDescription = "Ver PGN del duelo",
+                                    tint = boardTheme.accentColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = rec.result,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = NeonAmber
+                                )
+                            }
                         }
                     }
                 }
@@ -362,6 +398,24 @@ fun ArenaScreen(
 
             Spacer(Modifier.height(12.dp))
         }
+    }
+
+    if (showFenDialog) {
+        FenPasteDialog(
+            currentFen = state.game.snapshot.fen,
+            modeLabel = "Duelo UCI",
+            onLoadFen = onLoadFen,
+            onDismiss = { showFenDialog = false }
+        )
+    }
+
+    selectedMatch?.let { match ->
+        MatchPgnDialog(
+            record = match,
+            onSaveToLibrary = { onSaveMatchToLibrary(match) },
+            onAnalyze = { onAnalyzeMatch(match) },
+            onDismiss = { selectedMatch = null }
+        )
     }
 }
 

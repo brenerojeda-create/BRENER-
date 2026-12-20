@@ -95,6 +95,7 @@ fun NeonChessBoard(
     neonIntensity: Float,
     showCoordinates: Boolean,
     showLegalDots: Boolean,
+    showCracks: Boolean = true,
     arrows: List<BoardArrow> = emptyList(),
     onSquareTapped: (Int) -> Unit,
     onMoveDrag: (fromSq: Int, toSq: Int) -> Unit,
@@ -224,6 +225,18 @@ fun NeonChessBoard(
                         cornerRadius = corner
                     )
 
+                    // Subtle worn floor hairline cracks
+                    if (showCracks) {
+                        drawSquareCracks(
+                            sq = sq,
+                            left = left + inset,
+                            top = top + inset,
+                            tileSize = sqSize - inset * 2f,
+                            crackColor = boardTheme.crackColor,
+                            isLight = isLight
+                        )
+                    }
+
                     // Last move highlight
                     if (lastMove != null && (lastMove.from == sq || lastMove.to == sq)) {
                         drawRoundRect(
@@ -262,17 +275,23 @@ fun NeonChessBoard(
                     }
 
                     // Outer soft neon border glow per square
+                    val isCeleste = boardTheme.id == "celeste"
                     val sqBorderColor = when {
                         snapshot.checkedKingSquare == sq -> NeonCrimson
                         selectedSquare == sq -> NeonEmerald
                         lastMove != null && (lastMove.from == sq || lastMove.to == sq) -> boardTheme.borderColor
-                        else -> boardTheme.borderColor.copy(alpha = 0.42f + 0.35f * neonIntensity)
+                        else -> boardTheme.borderColor.copy(alpha = (if (isCeleste) 0.58f else 0.48f) + 0.32f * neonIntensity)
                     }
                     val glowAlpha = when {
-                        snapshot.checkedKingSquare == sq -> 0.55f * pulseAlpha
-                        selectedSquare == sq -> 0.65f * neonIntensity
-                        lastMove != null && (lastMove.from == sq || lastMove.to == sq) -> 0.48f * neonIntensity
-                        else -> 0.22f * neonIntensity
+                        snapshot.checkedKingSquare == sq -> 0.62f * pulseAlpha
+                        selectedSquare == sq -> 0.72f * neonIntensity
+                        lastMove != null && (lastMove.from == sq || lastMove.to == sq) -> 0.56f * neonIntensity
+                        else -> (if (isCeleste) 0.34f else 0.28f) * neonIntensity
+                    }
+                    val coreAlpha = when {
+                        selectedSquare == sq -> 1f
+                        isCeleste -> 0.88f * neonIntensity
+                        else -> 0.78f * neonIntensity
                     }
 
                     drawRoundRect(
@@ -283,16 +302,16 @@ fun NeonChessBoard(
                         style = Stroke(width = borderGlowW)
                     )
                     drawRoundRect(
-                        color = sqBorderColor.copy(alpha = (if (selectedSquare == sq) 1f else 0.72f) * neonIntensity),
+                        color = sqBorderColor.copy(alpha = coreAlpha.coerceIn(0.25f, 1f)),
                         topLeft = rectTopLeft,
                         size = rectSize,
                         cornerRadius = corner,
-                        style = Stroke(width = borderCoreW)
+                        style = Stroke(width = if (isCeleste) borderCoreW * 1.15f else borderCoreW)
                     )
 
                     // Coordinates inside edge squares
                     if (showCoordinates) {
-                        val coordColor = boardTheme.borderColor.copy(alpha = 0.78f)
+                        val coordColor = boardTheme.coordColor.copy(alpha = 0.85f)
                         if (displayCol == 0) {
                             val rankLabel = "${rank + 1}"
                             drawText(
@@ -433,6 +452,100 @@ private fun DrawScope.drawNeonArrow(arrow: BoardArrow, sqSize: Float, flipped: B
         close()
     }
     drawPath(head, color = arrow.color.copy(alpha = 0.92f))
+}
+
+/**
+ * Draws 1 to 2 subtle, deterministic branching hairline cracks inside a square
+ * to give a lightly worn stone/ceramic floor aesthetic without hurting readability.
+ */
+private fun DrawScope.drawSquareCracks(
+    sq: Int,
+    left: Float,
+    top: Float,
+    tileSize: Float,
+    crackColor: Color,
+    isLight: Boolean
+) {
+    // Deterministic hash per square so cracks never flicker across recompositions
+    var h = (sq + 1) * 1103515245 + 12345
+    fun nextRand(): Float {
+        h = h * 1664525 + 1013904223
+        return ((h ushr 8) and 0xFFFF) / 65535f
+    }
+
+    // Leave some squares almost untouched for natural wear
+    val pattern = (sq * 7 + (sq ushr 3) * 3) % 5
+    if (pattern == 2) return
+
+    val alphaBase = if (isLight) 0.16f else 0.24f
+    val strokeMain = (tileSize * 0.015f).coerceIn(0.85f, 1.35f)
+    val strokeBranch = (strokeMain * 0.7f).coerceIn(0.65f, 1.0f)
+
+    val margin = tileSize * 0.06f
+    val minX = left + margin
+    val maxX = left + tileSize - margin
+    val minY = top + margin
+    val maxY = top + tileSize - margin
+
+    val crackCount = if (pattern == 0 || pattern == 4) 2 else 1
+    for (c in 0 until crackCount) {
+        val startEdge = (c * 2 + (nextRand() * 4f).toInt()) % 4
+        var x = when (startEdge) {
+            0 -> left + tileSize * (0.14f + nextRand() * 0.72f) // top
+            1 -> left + tileSize * 0.94f // right
+            2 -> left + tileSize * (0.14f + nextRand() * 0.72f) // bottom
+            else -> left + tileSize * 0.06f // left
+        }
+        var y = when (startEdge) {
+            0 -> top + tileSize * 0.06f
+            1 -> top + tileSize * (0.14f + nextRand() * 0.72f)
+            2 -> top + tileSize * 0.94f
+            else -> top + tileSize * (0.14f + nextRand() * 0.72f)
+        }
+        var angle = when (startEdge) {
+            0 -> (Math.PI * 0.5).toFloat() + (nextRand() - 0.5f) * 1.1f
+            1 -> Math.PI.toFloat() + (nextRand() - 0.5f) * 1.1f
+            2 -> (Math.PI * 1.5).toFloat() + (nextRand() - 0.5f) * 1.1f
+            else -> (nextRand() - 0.5f) * 1.1f
+        }
+
+        val mainPath = Path().apply { moveTo(x, y) }
+        val segs = 3 + (nextRand() * 2f).toInt()
+        var branchPt: Offset? = null
+        var branchAngle = 0f
+
+        for (s in 0 until segs) {
+            val stepLen = tileSize * (0.11f + nextRand() * 0.14f)
+            angle += (nextRand() - 0.5f) * 0.95f
+            val nx = (x + cos(angle) * stepLen).coerceIn(minX, maxX)
+            val ny = (y + sin(angle) * stepLen).coerceIn(minY, maxY)
+            mainPath.lineTo(nx, ny)
+            if (s == 1 && nextRand() > 0.35f) {
+                branchPt = Offset(nx, ny)
+                branchAngle = angle + (if (nextRand() > 0.5f) 0.75f else -0.75f)
+            }
+            x = nx
+            y = ny
+        }
+
+        drawPath(
+            path = mainPath,
+            color = crackColor.copy(alpha = alphaBase + nextRand() * 0.07f),
+            style = Stroke(width = strokeMain, cap = StrokeCap.Round)
+        )
+
+        if (branchPt != null) {
+            val bx = (branchPt.x + cos(branchAngle) * tileSize * (0.10f + nextRand() * 0.09f)).coerceIn(minX, maxX)
+            val by = (branchPt.y + sin(branchAngle) * tileSize * (0.10f + nextRand() * 0.09f)).coerceIn(minY, maxY)
+            drawLine(
+                color = crackColor.copy(alpha = alphaBase * 0.78f),
+                start = branchPt,
+                end = Offset(bx, by),
+                strokeWidth = strokeBranch,
+                cap = StrokeCap.Round
+            )
+        }
+    }
 }
 
 private fun squareCenter(sq: Int, sqSize: Float, flipped: Boolean): Offset {

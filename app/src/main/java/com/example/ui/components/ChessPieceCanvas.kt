@@ -50,26 +50,26 @@ fun DrawScope.drawChessPiece(
     val isWhite = piece.color == PieceColor.WHITE
     val fillBrush = if (isWhite) {
         Brush.verticalGradient(
-            colors = listOf(Color(0xFFFFFFFF), Color(0xFFDDE7F5), Color(0xFFB5C7DF)),
-            startY = oy + s * 0.12f,
-            endY = oy + s * 0.9f
+            colors = listOf(Color(0xFFFFFFFF), Color(0xFFF1F5F9), Color(0xFFCBD5E1)),
+            startY = oy + s * 0.10f,
+            endY = oy + s * 0.90f
         )
     } else {
         Brush.verticalGradient(
-            colors = listOf(Color(0xFF28344B), Color(0xFF141C2B), Color(0xFF0A0E17)),
-            startY = oy + s * 0.12f,
-            endY = oy + s * 0.9f
+            colors = listOf(Color(0xFFEF4444), Color(0xFFBE123C), Color(0xFF7F1D1D)),
+            startY = oy + s * 0.10f,
+            endY = oy + s * 0.90f
         )
     }
 
-    val strokeColor = if (isWhite) Color(0xFF0D1422) else neonAccent.copy(alpha = 0.85f)
-    val innerHighlight = if (isWhite) Color(0xFF334155).copy(alpha = 0.65f) else Color(0xFFE2E8F0).copy(alpha = 0.72f)
-    val strokeW = (s * 0.036f).coerceAtLeast(1.4f)
-    val detailW = (s * 0.025f).coerceAtLeast(1f)
+    val strokeColor = if (isWhite) Color(0xFF1E293B) else Color(0xFF450A0A)
+    val innerHighlight = if (isWhite) Color(0xFF475569).copy(alpha = 0.72f) else Color(0xFFFFD8DB).copy(alpha = 0.80f)
+    val strokeW = (s * 0.038f).coerceAtLeast(1.5f)
+    val detailW = (s * 0.026f).coerceAtLeast(1f)
 
     // Soft drop shadow for board elevation
     drawOval(
-        color = Color.Black.copy(alpha = if (isWhite) 0.42f else 0.55f),
+        color = Color.Black.copy(alpha = if (isWhite) 0.28f else 0.36f),
         topLeft = Offset(px(0.18f), py(0.80f)),
         size = Size(s * 0.64f, s * 0.14f)
     )
