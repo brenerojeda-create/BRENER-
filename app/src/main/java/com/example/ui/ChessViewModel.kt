@@ -16,9 +16,14 @@ import com.example.chess.ParsedPgnGame
 import com.example.chess.PgnParser
 import com.example.chess.PieceColor
 import com.example.chess.PieceType
+import com.example.data.LargePgnDatabaseInfo
+import com.example.data.LargePgnRepository
+import com.example.data.LargePgnSummary
 import com.example.data.MatchRecordEntity
+import com.example.data.PieceMaterialFilter
 import com.example.data.SavedPgnEntity
 import com.example.data.UserSettings
+import kotlin.random.Random
 import com.example.engine.BuiltinChessEngine
 import com.example.engine.ChessEngineSession
 import com.example.engine.ConsoleDirection
@@ -104,6 +109,42 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = app.repository
     private val preferences = app.preferences
     private val sound = app.soundManager
+    private val largePgnRepo = LargePgnRepository(application)
+
+    private val _largeDatabases = MutableStateFlow<List<LargePgnDatabaseInfo>>(emptyList())
+    val largeDatabases: StateFlow<List<LargePgnDatabaseInfo>> = _largeDatabases.asStateFlow()
+
+    private val _activeLargeDb = MutableStateFlow<LargePgnDatabaseInfo?>(null)
+    val activeLargeDb: StateFlow<LargePgnDatabaseInfo?> = _activeLargeDb.asStateFlow()
+
+    private val _activeLargeDbGameIndex = MutableStateFlow<Int?>(null)
+    val activeLargeDbGameIndex: StateFlow<Int?> = _activeLargeDbGameIndex.asStateFlow()
+
+    private val _activeLargeDbPage = MutableStateFlow<List<LargePgnSummary>>(emptyList())
+    val activeLargeDbPage: StateFlow<List<LargePgnSummary>> = _activeLargeDbPage.asStateFlow()
+
+    private val _activeLargeDbPageOffset = MutableStateFlow(0)
+    val activeLargeDbPageOffset: StateFlow<Int> = _activeLargeDbPageOffset.asStateFlow()
+
+    private val _isIndexingPgn = MutableStateFlow(false)
+    val isIndexingPgn: StateFlow<Boolean> = _isIndexingPgn.asStateFlow()
+
+    private val _pgnIndexProgress = MutableStateFlow<String?>(null)
+    val pgnIndexProgress: StateFlow<String?> = _pgnIndexProgress.asStateFlow()
+
+    private val _pgnIndexFraction = MutableStateFlow(0f)
+    val pgnIndexFraction: StateFlow<Float> = _pgnIndexFraction.asStateFlow()
+
+    private val _pgnSearchQuery = MutableStateFlow("")
+    val pgnSearchQuery: StateFlow<String> = _pgnSearchQuery.asStateFlow()
+
+    private val _pieceFilter = MutableStateFlow(PieceMaterialFilter.EMPTY)
+    val pieceFilter: StateFlow<PieceMaterialFilter> = _pieceFilter.asStateFlow()
+
+    private val _isSearchingLargePgn = MutableStateFlow(false)
+    val isSearchingLargePgn: StateFlow<Boolean> = _isSearchingLargePgn.asStateFlow()
+
+    private var pgnSearchJob: Job? = null
 
     private val consoleSeq = AtomicLong(1L)
     private val _consoleLogs = MutableStateFlow<List<UciConsoleEntry>>(emptyList())
@@ -162,6 +203,16 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     val currentAmbientTrack: StateFlow<AmbientTrack> = sound.currentTrack
 
     init {
+        viewModelScope.launch {
+            val dbs = withContext(Dispatchers.IO) { largePgnRepo.listDatabases() }
+            _largeDatabases.value = dbs
+            dbs.firstOrNull()?.let { first ->
+                _activeLargeDb.value = first
+                _activeLargeDbPage.value = withContext(Dispatchers.IO) {
+                    largePgnRepo.readSummariesPage(first, 0, LARGE_PGN_PAGE_SIZE)
+                }
+            }
+        }
         viewModelScope.launch {
             repository.ensureSeedData()
             // Initialize audio settings flow sync
@@ -1179,9 +1230,15 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     }
     // endregion
 
-    // region PGN Import & Dispatch
+    // region PGN Import & Dispatch (Small Room Library + Large 50MB+ Indexed DB)
     fun importPgnFromUri(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
         try {
+            val (_, reportedSize) = largePgnRepo.resolveDisplayNameAndSize(uri)
+            val isLargeOrUnknown = reportedSize < 0L || reportedSize >= 512L * 1024L
+            if (isLargeOrUnknown) {
+                indexLargePgnUri(uri)
+                return@launch
+            }
             val content = app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                 ?: run {
                     _bannerMessage.value = "No se pudo leer el archivo PGN."
@@ -1191,6 +1248,229 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             _bannerMessage.value = "Error leyendo PGN: ${e.message}"
         }
+    }
+
+    fun indexLargePgnUri(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        if (_isIndexingPgn.value) return@launch
+        _isIndexingPgn.value = true
+        _pgnIndexFraction.value = 0f
+        _pgnIndexProgress.value = "Preparando índice rápido..."
+        try {
+            val info = largePgnRepo.importFromUri(uri) { bytesRead, totalBytes, gamesFound ->
+                val frac = if (totalBytes > 0L) (bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                _pgnIndexFraction.value = frac
+                val readStr = LargePgnRepository.formatFileSize(bytesRead)
+                val totalStr = if (totalBytes > 0L) " / ${LargePgnRepository.formatFileSize(totalBytes)}" else ""
+                _pgnIndexProgress.value = "Indexando $readStr$totalStr · $gamesFound partidas"
+            }
+            val updatedList = largePgnRepo.listDatabases()
+            _largeDatabases.value = updatedList
+            _activeLargeDb.value = info
+            _activeLargeDbPageOffset.value = 0
+            _pgnSearchQuery.value = ""
+            _activeLargeDbPage.value = largePgnRepo.readSummariesPage(info, 0, LARGE_PGN_PAGE_SIZE)
+            _bannerMessage.value = "Base PGN lista: ${info.gameCount} partidas (${LargePgnRepository.formatFileSize(info.fileSizeBytes)})."
+        } catch (e: Exception) {
+            _bannerMessage.value = "Error indexando PGN: ${e.message}"
+        } finally {
+            _isIndexingPgn.value = false
+            _pgnIndexProgress.value = null
+            _pgnIndexFraction.value = 0f
+        }
+    }
+
+    fun selectLargePgnDb(db: LargePgnDatabaseInfo) = viewModelScope.launch(Dispatchers.IO) {
+        _activeLargeDb.value = db
+        _activeLargeDbPageOffset.value = 0
+        _pgnSearchQuery.value = ""
+        _activeLargeDbPage.value = largePgnRepo.readSummariesPage(db, 0, LARGE_PGN_PAGE_SIZE)
+    }
+
+    fun deleteLargePgnDb(id: String) = viewModelScope.launch(Dispatchers.IO) {
+        largePgnRepo.deleteDatabase(id)
+        val remaining = largePgnRepo.listDatabases()
+        _largeDatabases.value = remaining
+        if (_activeLargeDb.value?.id == id) {
+            val next = remaining.firstOrNull()
+            _activeLargeDb.value = next
+            _activeLargeDbGameIndex.value = null
+            _activeLargeDbPageOffset.value = 0
+            _pgnSearchQuery.value = ""
+            _activeLargeDbPage.value = if (next != null) {
+                largePgnRepo.readSummariesPage(next, 0, LARGE_PGN_PAGE_SIZE)
+            } else emptyList()
+        }
+        _bannerMessage.value = "Base PGN eliminada."
+    }
+
+    fun applyPieceFilter(filter: PieceMaterialFilter) {
+        _pieceFilter.value = filter
+        val db = _activeLargeDb.value ?: return
+        pgnSearchJob?.cancel()
+        pgnSearchJob = viewModelScope.launch(Dispatchers.IO) {
+            _isSearchingLargePgn.value = true
+            try {
+                val query = _pgnSearchQuery.value
+                _activeLargeDbPage.value = if (query.isBlank() && !filter.isActive) {
+                    largePgnRepo.readSummariesPage(db, _activeLargeDbPageOffset.value, LARGE_PGN_PAGE_SIZE)
+                } else {
+                    largePgnRepo.searchGames(db, query, filter, 50)
+                }
+                if (filter.isActive) {
+                    val count = _activeLargeDbPage.value.size
+                    _bannerMessage.value = if (count == 0) {
+                        "Sin partidas con filtro ${filter.shortSummary()}."
+                    } else {
+                        "Filtro activo (${filter.shortSummary()}): $count resultados mostrados."
+                    }
+                } else {
+                    _bannerMessage.value = "Filtro de piezas limpiado."
+                }
+            } finally {
+                _isSearchingLargePgn.value = false
+            }
+        }
+    }
+
+    fun clearPieceFilter() {
+        applyPieceFilter(PieceMaterialFilter.EMPTY)
+    }
+
+    fun loadLargePgnPage(offset: Int) = viewModelScope.launch(Dispatchers.IO) {
+        val db = _activeLargeDb.value ?: return@launch
+        val safeOffset = offset.coerceIn(0, (db.gameCount - 1).coerceAtLeast(0))
+        _activeLargeDbPageOffset.value = safeOffset
+        _pgnSearchQuery.value = ""
+        _pieceFilter.value = PieceMaterialFilter.EMPTY
+        _activeLargeDbPage.value = largePgnRepo.readSummariesPage(db, safeOffset, LARGE_PGN_PAGE_SIZE)
+    }
+
+    fun searchLargePgn(query: String) {
+        _pgnSearchQuery.value = query
+        pgnSearchJob?.cancel()
+        val db = _activeLargeDb.value ?: return
+        val filter = _pieceFilter.value
+        pgnSearchJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(280L)
+            _isSearchingLargePgn.value = true
+            try {
+                _activeLargeDbPage.value = if (query.isBlank() && !filter.isActive) {
+                    largePgnRepo.readSummariesPage(db, _activeLargeDbPageOffset.value, LARGE_PGN_PAGE_SIZE)
+                } else {
+                    largePgnRepo.searchGames(db, query, filter, 50)
+                }
+            } finally {
+                _isSearchingLargePgn.value = false
+            }
+        }
+    }
+
+    fun loadLargePgnGame(index: Int, targetTab: AppTab) = viewModelScope.launch(Dispatchers.IO) {
+        val db = _activeLargeDb.value ?: return@launch
+        val safeIdx = index.coerceIn(0, (db.gameCount - 1).coerceAtLeast(0))
+        val raw = largePgnRepo.readGameRaw(db, safeIdx)
+        if (raw == null) {
+            _bannerMessage.value = "No se pudo leer la partida #${safeIdx + 1}."
+            return@launch
+        }
+        val parsed = PgnParser.parseSingle(raw)
+        if (parsed == null) {
+            _bannerMessage.value = "Partida #${safeIdx + 1} sin jugadas ni cabecera válida."
+            return@launch
+        }
+        // PGN Master style: open at start position (ply 0) so the user can step through or play immediately
+        val session = buildGameSessionFromPgn(parsed, startAtEnd = false)
+        withContext(Dispatchers.Main) {
+            _activeLargeDbGameIndex.value = safeIdx
+            dispatchSessionToTab(session, parsed, targetTab, "#${safeIdx + 1}")
+        }
+    }
+
+    fun loadRandomGameFromLargeDb(targetTab: AppTab = _activeTab.value) = viewModelScope.launch(Dispatchers.IO) {
+        val db = _activeLargeDb.value ?: run {
+            _bannerMessage.value = "Carga primero una base PGN grande en la pestaña PGN."
+            return@launch
+        }
+        if (db.gameCount <= 0) return@launch
+        val prev = _activeLargeDbGameIndex.value
+        val filter = _pieceFilter.value
+        val dest = if (targetTab == AppTab.PLAY || targetTab == AppTab.ARENA || targetTab == AppTab.ANALYSIS) {
+            targetTab
+        } else AppTab.ANALYSIS
+
+        var loadedParsed: ParsedPgnGame? = null
+        var chosenIdx: Int? = null
+        // Retry up to 4 times in case a single record in a messy file is malformed
+        for (attempt in 0 until 4) {
+            val candidate = largePgnRepo.findRandomMatchingIndex(db, filter, if (attempt == 0) prev else chosenIdx)
+            if (candidate == null) break
+            val raw = largePgnRepo.readGameRaw(db, candidate)
+            val parsed = raw?.let { PgnParser.parseSingle(it) }
+            if (parsed != null) {
+                loadedParsed = parsed
+                chosenIdx = candidate
+                break
+            }
+            chosenIdx = candidate
+        }
+        val parsed = loadedParsed ?: run {
+            _bannerMessage.value = if (filter.isActive) {
+                "No se encontraron partidas que cumplan el filtro ${filter.shortSummary()}."
+            } else {
+                "No se encontró una partida válida al azar."
+            }
+            return@launch
+        }
+        val finalIdx = chosenIdx ?: 0
+        val session = buildGameSessionFromPgn(parsed, startAtEnd = false)
+        withContext(Dispatchers.Main) {
+            _activeLargeDbGameIndex.value = finalIdx
+            val tag = if (filter.isActive) "Azar [${filter.shortSummary()}] #${finalIdx + 1}" else "Azar #${finalIdx + 1}"
+            dispatchSessionToTab(session, parsed, dest, tag)
+        }
+    }
+
+    private fun dispatchSessionToTab(
+        session: GameSessionState,
+        parsed: ParsedPgnGame,
+        targetTab: AppTab,
+        prefix: String
+    ) {
+        when (targetTab) {
+            AppTab.PLAY -> {
+                playEngineJob?.cancel()
+                playHintJob?.cancel()
+                cancelPlayerTimer()
+                val limit = settings.value.playerMoveTimeSec
+                _playState.value = PlayModeUiState(
+                    game = session,
+                    playerColor = session.snapshot.sideToMove,
+                    playerRemainingSec = limit
+                )
+                resetAndStartPlayerTimer()
+            }
+            AppTab.ARENA -> {
+                stopArenaMatch()
+                _arenaState.update {
+                    it.copy(
+                        game = session,
+                        whiteInfo = null,
+                        blackInfo = null,
+                        startFromLoadedFen = true,
+                        statusBanner = "$prefix: ${parsed.white} vs ${parsed.black}"
+                    )
+                }
+            }
+            AppTab.ANALYSIS -> {
+                stopAnalysis()
+                _analysisState.update {
+                    it.copy(game = session, lines = emptyList())
+                }
+            }
+            else -> Unit
+        }
+        _activeTab.value = targetTab
+        _bannerMessage.value = "$prefix · ${parsed.white} vs ${parsed.black} (${parsed.sanMoves.size} m. jug.)"
     }
 
     fun importPgnText(rawText: String) = viewModelScope.launch(Dispatchers.IO) {
@@ -1211,41 +1491,15 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadPgnIntoMode(entity: SavedPgnEntity, targetTab: AppTab) {
         val parsed = PgnParser.parseSingle(entity.rawPgn) ?: return
-        val session = buildGameSessionFromPgn(parsed)
-        when (targetTab) {
-            AppTab.PLAY -> {
-                playEngineJob?.cancel()
-                _playState.value = PlayModeUiState(
-                    game = session,
-                    playerColor = session.snapshot.sideToMove
-                )
-            }
-            AppTab.ARENA -> {
-                stopArenaMatch()
-                _arenaState.update {
-                    it.copy(
-                        game = session,
-                        startFromLoadedFen = true,
-                        statusBanner = "PGN cargado: ${parsed.white} vs ${parsed.black}"
-                    )
-                }
-            }
-            AppTab.ANALYSIS -> {
-                stopAnalysis()
-                _analysisState.update {
-                    it.copy(game = session, lines = emptyList())
-                }
-            }
-            else -> Unit
-        }
-        _activeTab.value = targetTab
-        _bannerMessage.value = "Cargada '${parsed.event}' (${parsed.sanMoves.size} medias jugadas)."
+        val session = buildGameSessionFromPgn(parsed, startAtEnd = true)
+        dispatchSessionToTab(session, parsed, targetTab, "Cargada '${parsed.event}'")
     }
 
-    private fun buildGameSessionFromPgn(parsed: ParsedPgnGame): GameSessionState {
+    private fun buildGameSessionFromPgn(parsed: ParsedPgnGame, startAtEnd: Boolean = true): GameSessionState {
         val board = ChessBoard()
         if (!board.loadFen(parsed.initialFen)) board.reset()
         val initialFen = board.toFen()
+        val startSnapshot = board.snapshot()
         val records = mutableListOf<MoveRecord>()
         for (uci in parsed.uciMoves) {
             val mv = board.moveFromUci(uci) ?: break
@@ -1253,13 +1507,19 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             board.makeMove(mv)
             records.add(MoveRecord(mv, san, mv.toUci(), board.toFen()))
         }
+        val targetPly = if (startAtEnd) records.size else 0
+        val targetSnapshot = if (startAtEnd) board.snapshot(records.lastOrNull()?.move) else startSnapshot
         return GameSessionState(
             initialFen = initialFen,
-            snapshot = board.snapshot(records.lastOrNull()?.move),
+            snapshot = targetSnapshot,
             moves = records,
-            currentPly = records.size,
+            currentPly = targetPly,
             title = "${parsed.white} vs ${parsed.black}"
         )
+    }
+
+    companion object {
+        const val LARGE_PGN_PAGE_SIZE = 40
     }
     // endregion
 

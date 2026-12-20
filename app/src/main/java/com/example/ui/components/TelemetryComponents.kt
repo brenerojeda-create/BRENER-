@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,6 +77,7 @@ import com.example.R
 import com.example.chess.ChessBoard
 import com.example.chess.MoveClassification
 import com.example.chess.MoveRecord
+import com.example.data.LargePgnDatabaseInfo
 import com.example.data.MatchRecordEntity
 import com.example.data.UserSettings
 import com.example.engine.EngineInfoLine
@@ -1048,6 +1050,77 @@ fun MatchPgnDialog(
             }
         }
     )
+}
+
+@Composable
+fun LargePgnRandomStrip(
+    db: LargePgnDatabaseInfo,
+    currentIndex: Int?,
+    onNextRandom: () -> Unit,
+    filterSummary: String = "",
+    modifier: Modifier = Modifier
+) {
+    val accent = LocalBoardTheme.current.accentColor
+    Surface(
+        color = Obsidian850,
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = db.displayName,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (currentIndex != null) {
+                        "Partida #${"%,d".format(currentIndex + 1)} / ${"%,d".format(db.gameCount)}"
+                    } else {
+                        "${"%,d".format(db.gameCount)} partidas indexadas"
+                    },
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 10.sp,
+                    color = NeonEmerald,
+                    maxLines = 1
+                )
+                if (filterSummary.isNotBlank()) {
+                    Text(
+                        text = "Filtro: $filterSummary",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 9.sp,
+                        color = NeonAmber,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = onNextRandom,
+                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Obsidian950),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("next_random_pgn_btn")
+            ) {
+                Icon(Icons.Default.Shuffle, contentDescription = "Siguiente partida aleatoria", modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Sig. aleatoria", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+            }
+        }
+    }
 }
 
 @Composable

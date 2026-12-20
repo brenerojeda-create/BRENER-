@@ -52,6 +52,24 @@ object PgnParser {
         return games
     }
 
+    fun extractHeadersOnly(block: String): Map<String, String> {
+        val headers = LinkedHashMap<String, String>()
+        for (line in block.split("\n")) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            if (!trimmed.startsWith("[")) {
+                // Reached movetext; stop early
+                if (headers.isNotEmpty()) break
+                continue
+            }
+            val match = headerRegex.matchEntire(trimmed)
+            if (match != null) {
+                headers[match.groupValues[1]] = match.groupValues[2]
+            }
+        }
+        return headers
+    }
+
     fun parseSingle(block: String): ParsedPgnGame? {
         val headers = LinkedHashMap<String, String>()
         val movetextBuilder = StringBuilder()

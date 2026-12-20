@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.chess.algebraicToSquare
+import com.example.data.LargePgnDatabaseInfo
 import com.example.data.UserSettings
 import com.example.engine.EngineProfile
 import com.example.ui.AnalysisModeUiState
@@ -58,6 +59,7 @@ import com.example.ui.components.BoardArrow
 import com.example.ui.components.EvalHistoryGraph
 import com.example.ui.components.FenPasteDialog
 import com.example.ui.components.HorizontalEvalBar
+import com.example.ui.components.LargePgnRandomStrip
 import com.example.ui.components.MoveListStrip
 import com.example.ui.components.NeonChessBoard
 import com.example.ui.components.RealTimeStatsPanel
@@ -93,6 +95,10 @@ fun AnalysisScreen(
     onSelectPly: (Int) -> Unit,
     onFlip: () -> Unit,
     onLoadFen: (String) -> Unit,
+    activeLargeDb: LargePgnDatabaseInfo? = null,
+    activeLargeDbIndex: Int? = null,
+    activeFilterSummary: String = "",
+    onNextRandomGame: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val activeEngine = if (state.selectedEngineSlot == 1) engine1 else engine2
@@ -280,6 +286,15 @@ fun AnalysisScreen(
                     color = NeonAmber,
                     onClick = onFullGameSweep,
                     modifier = Modifier.weight(0.85f).testTag("analysis_sweep_btn")
+                )
+            }
+
+            if (activeLargeDb != null) {
+                LargePgnRandomStrip(
+                    db = activeLargeDb,
+                    currentIndex = activeLargeDbIndex,
+                    filterSummary = activeFilterSummary,
+                    onNextRandom = onNextRandomGame
                 )
             }
 

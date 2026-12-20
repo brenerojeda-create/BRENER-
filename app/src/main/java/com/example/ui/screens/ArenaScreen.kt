@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.chess.PieceColor
+import com.example.data.LargePgnDatabaseInfo
 import com.example.data.MatchRecordEntity
 import com.example.data.UserSettings
 import com.example.engine.EngineProfile
@@ -58,6 +59,7 @@ import com.example.ui.ArenaModeUiState
 import com.example.ui.components.EvalHistoryGraph
 import com.example.ui.components.FenPasteDialog
 import com.example.ui.components.HorizontalEvalBar
+import com.example.ui.components.LargePgnRandomStrip
 import com.example.ui.components.MatchPgnDialog
 import com.example.ui.components.MoveListStrip
 import com.example.ui.components.NeonChessBoard
@@ -99,6 +101,10 @@ fun ArenaScreen(
     onLoadFen: (String) -> Unit,
     onSaveMatchToLibrary: (MatchRecordEntity) -> Unit,
     onAnalyzeMatch: (MatchRecordEntity) -> Unit,
+    activeLargeDb: LargePgnDatabaseInfo? = null,
+    activeLargeDbIndex: Int? = null,
+    activeFilterSummary: String = "",
+    onNextRandomGame: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val boardTheme = LocalBoardTheme.current
@@ -257,6 +263,15 @@ fun ArenaScreen(
                 ActionPillButton(Icons.Default.ContentPaste, "FEN", boardTheme.accentColor, { showFenDialog = true }, Modifier.weight(0.8f).testTag("arena_fen_btn"))
                 ActionPillButton(Icons.Default.Refresh, "Reset", TextPrimary, onReset, Modifier.weight(0.8f))
                 ActionPillButton(Icons.Default.SwapVert, "Girar", TextPrimary, onFlip, Modifier.weight(0.8f))
+            }
+
+            if (activeLargeDb != null) {
+                LargePgnRandomStrip(
+                    db = activeLargeDb,
+                    currentIndex = activeLargeDbIndex,
+                    filterSummary = activeFilterSummary,
+                    onNextRandom = onNextRandomGame
+                )
             }
 
             // Configurable Time Control (default 14s/move!)

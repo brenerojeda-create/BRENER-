@@ -137,6 +137,18 @@ fun NeonChessRoot(
     val analysisState by vm.analysisState.collectAsStateWithLifecycle()
     val bannerMessage by vm.bannerMessage.collectAsStateWithLifecycle()
     val currentTrack by vm.currentAmbientTrack.collectAsStateWithLifecycle()
+    val largeDatabases by vm.largeDatabases.collectAsStateWithLifecycle()
+    val activeLargeDb by vm.activeLargeDb.collectAsStateWithLifecycle()
+    val activeLargeDbGameIndex by vm.activeLargeDbGameIndex.collectAsStateWithLifecycle()
+    val activeLargeDbPage by vm.activeLargeDbPage.collectAsStateWithLifecycle()
+    val activeLargeDbPageOffset by vm.activeLargeDbPageOffset.collectAsStateWithLifecycle()
+    val isIndexingPgn by vm.isIndexingPgn.collectAsStateWithLifecycle()
+    val pgnIndexProgress by vm.pgnIndexProgress.collectAsStateWithLifecycle()
+    val pgnIndexFraction by vm.pgnIndexFraction.collectAsStateWithLifecycle()
+    val pgnSearchQuery by vm.pgnSearchQuery.collectAsStateWithLifecycle()
+    val isSearchingLargePgn by vm.isSearchingLargePgn.collectAsStateWithLifecycle()
+    val pieceFilter by vm.pieceFilter.collectAsStateWithLifecycle()
+    val activeFilterSummary = remember(pieceFilter) { pieceFilter.shortSummary() }
 
     var showAppearanceDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -319,7 +331,11 @@ fun NeonChessRoot(
                         onResign = vm::resignPlayGame,
                         onSavePgn = vm::saveCurrentPlayGameToPgn,
                         onLoadFen = vm::loadFenIntoPlay,
-                        onPlayerTimeChange = vm::setPlayerMoveTimeSec
+                        onPlayerTimeChange = vm::setPlayerMoveTimeSec,
+                        activeLargeDb = activeLargeDb,
+                        activeLargeDbIndex = activeLargeDbGameIndex,
+                        activeFilterSummary = activeFilterSummary,
+                        onNextRandomGame = { vm.loadRandomGameFromLargeDb(AppTab.PLAY) }
                     )
                     AppTab.ARENA -> ArenaScreen(
                         state = arenaState,
@@ -341,7 +357,11 @@ fun NeonChessRoot(
                         onMoveTimeChange = vm::setArenaMoveTimeSec,
                         onLoadFen = vm::loadFenIntoArena,
                         onSaveMatchToLibrary = vm::saveMatchRecordToLibrary,
-                        onAnalyzeMatch = vm::loadMatchRecordIntoAnalysis
+                        onAnalyzeMatch = vm::loadMatchRecordIntoAnalysis,
+                        activeLargeDb = activeLargeDb,
+                        activeLargeDbIndex = activeLargeDbGameIndex,
+                        activeFilterSummary = activeFilterSummary,
+                        onNextRandomGame = { vm.loadRandomGameFromLargeDb(AppTab.ARENA) }
                     )
                     AppTab.ANALYSIS -> AnalysisScreen(
                         state = analysisState,
@@ -358,7 +378,11 @@ fun NeonChessRoot(
                         onMoveDrag = vm::onAnalysisMoveDrag,
                         onSelectPly = vm::selectAnalysisPly,
                         onFlip = vm::flipAnalysisBoard,
-                        onLoadFen = vm::loadFenIntoAnalysis
+                        onLoadFen = vm::loadFenIntoAnalysis,
+                        activeLargeDb = activeLargeDb,
+                        activeLargeDbIndex = activeLargeDbGameIndex,
+                        activeFilterSummary = activeFilterSummary,
+                        onNextRandomGame = { vm.loadRandomGameFromLargeDb(AppTab.ANALYSIS) }
                     )
                     AppTab.ENGINES -> EnginesScreen(
                         engines = engines,
@@ -375,10 +399,29 @@ fun NeonChessRoot(
                     )
                     AppTab.PGN -> PgnLibraryScreen(
                         games = pgnGames,
+                        largeDatabases = largeDatabases,
+                        activeLargeDb = activeLargeDb,
+                        activeLargeDbPage = activeLargeDbPage,
+                        activeLargeDbPageOffset = activeLargeDbPageOffset,
+                        isIndexingPgn = isIndexingPgn,
+                        pgnIndexProgress = pgnIndexProgress,
+                        pgnIndexFraction = pgnIndexFraction,
+                        pgnSearchQuery = pgnSearchQuery,
+                        isSearchingLargePgn = isSearchingLargePgn,
+                        pieceFilter = pieceFilter,
                         onImportPgnUri = vm::importPgnFromUri,
+                        onIndexLargePgnUri = vm::indexLargePgnUri,
                         onImportPgnText = vm::importPgnText,
                         onLoadIntoMode = vm::loadPgnIntoMode,
-                        onDeleteGame = vm::deletePgnGame
+                        onDeleteGame = vm::deletePgnGame,
+                        onSelectLargeDb = vm::selectLargePgnDb,
+                        onDeleteLargeDb = vm::deleteLargePgnDb,
+                        onLoadLargePage = vm::loadLargePgnPage,
+                        onSearchLargePgn = vm::searchLargePgn,
+                        onApplyPieceFilter = vm::applyPieceFilter,
+                        onClearPieceFilter = vm::clearPieceFilter,
+                        onLoadLargeGame = vm::loadLargePgnGame,
+                        onLoadRandomLargeGame = vm::loadRandomGameFromLargeDb
                     )
                 }
             }
