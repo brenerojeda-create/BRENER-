@@ -1,0 +1,395 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.outlined.Analytics
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material.icons.outlined.SportsEsports
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.AppTab
+import com.example.ui.ChessViewModel
+import com.example.ui.components.AppearanceSettingsDialog
+import com.example.ui.screens.AnalysisScreen
+import com.example.ui.screens.ArenaScreen
+import com.example.ui.screens.EnginesScreen
+import com.example.ui.screens.PgnLibraryScreen
+import com.example.ui.screens.PlayScreen
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.NeonBoardTheme
+import com.example.ui.theme.NeonChessTheme
+import com.example.ui.theme.NeonViolet
+import com.example.ui.theme.Obsidian700
+import com.example.ui.theme.Obsidian850
+import com.example.ui.theme.Obsidian900
+import com.example.ui.theme.Obsidian950
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
+        setContent {
+            NeonChessRoot()
+        }
+    }
+}
+
+private data class NavDestination(
+    val tab: AppTab,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+)
+
+private val navItems = listOf(
+    NavDestination(AppTab.PLAY, R.string.nav_play, Icons.Filled.SportsEsports, Icons.Outlined.SportsEsports, "nav_play"),
+    NavDestination(AppTab.ARENA, R.string.nav_arena, Icons.Filled.SmartToy, Icons.Outlined.SmartToy, "nav_arena"),
+    NavDestination(AppTab.ANALYSIS, R.string.nav_analysis, Icons.Filled.Analytics, Icons.Outlined.Analytics, "nav_analysis"),
+    NavDestination(AppTab.ENGINES, R.string.nav_engines, Icons.Filled.Memory, Icons.Outlined.Memory, "nav_engines"),
+    NavDestination(AppTab.PGN, R.string.nav_pgn, Icons.Filled.Description, Icons.Outlined.Description, "nav_pgn")
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NeonChessRoot(
+    vm: ChessViewModel = viewModel()
+) {
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val boardTheme = remember(settings.boardThemeId) { NeonBoardTheme.fromId(settings.boardThemeId) }
+    val activeTab by vm.activeTab.collectAsStateWithLifecycle()
+    val engines by vm.engines.collectAsStateWithLifecycle()
+    val pgnGames by vm.pgnGames.collectAsStateWithLifecycle()
+    val recentMatches by vm.matchRecords.collectAsStateWithLifecycle()
+    val consoleLogs by vm.consoleLogs.collectAsStateWithLifecycle()
+    val isInstalling by vm.isInstallingEngine.collectAsStateWithLifecycle()
+    val playState by vm.playState.collectAsStateWithLifecycle()
+    val arenaState by vm.arenaState.collectAsStateWithLifecycle()
+    val analysisState by vm.analysisState.collectAsStateWithLifecycle()
+    val bannerMessage by vm.bannerMessage.collectAsStateWithLifecycle()
+
+    var showAppearanceDialog by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> vm.setAppInForeground(true)
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> vm.setAppInForeground(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            vm.setAppInForeground(false)
+        }
+    }
+
+    LaunchedEffect(bannerMessage) {
+        bannerMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            vm.clearBanner()
+        }
+    }
+
+    // Back handler returns to Play tab from secondary screens
+    BackHandler(enabled = activeTab != AppTab.PLAY) {
+        vm.selectTab(AppTab.PLAY)
+    }
+
+    val engine1 = engines.firstOrNull { it.id == settings.primaryEngineId } ?: engines.firstOrNull()
+    val engine2 = engines.firstOrNull { it.id == settings.secondaryEngineId } ?: engines.getOrNull(1) ?: engines.firstOrNull()
+
+    NeonChessTheme(boardTheme = boardTheme) {
+        Scaffold(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Obsidian950, Obsidian900, Obsidian950)
+                    )
+                ),
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Obsidian950.copy(alpha = 0.92f),
+                        titleContentColor = TextPrimary
+                    ),
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                color = boardTheme.accentColor.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .border(1.2.dp, boardTheme.accentColor, RoundedCornerShape(8.dp))
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "♞",
+                                        fontSize = 18.sp,
+                                        color = boardTheme.accentColor
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "NeonChess",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
+                            Surface(
+                                color = NeonViolet.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.border(0.8.dp, NeonViolet.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                            ) {
+                                Text(
+                                    text = "UCI",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    color = NeonViolet,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = { vm.setSoundEnabled(!settings.soundEnabled) },
+                            modifier = Modifier.testTag("toggle_sound_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (settings.soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                contentDescription = stringResource(R.string.action_sound_toggle),
+                                tint = if (settings.soundEnabled) boardTheme.accentColor else TextSecondary
+                            )
+                        }
+                        IconButton(
+                            onClick = { showAppearanceDialog = true },
+                            modifier = Modifier.testTag("appearance_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Palette,
+                                contentDescription = stringResource(R.string.action_neon_settings),
+                                tint = boardTheme.accentColor
+                            )
+                        }
+                        Spacer(Modifier.width(2.dp))
+                    }
+                )
+            },
+            bottomBar = {
+                NavigationBar(
+                    containerColor = Obsidian950,
+                    tonalElevation = 0.dp,
+                    modifier = Modifier.border(width = 0.5.dp, color = Obsidian700)
+                ) {
+                    navItems.forEach { dest ->
+                        val selected = activeTab == dest.tab
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { vm.selectTab(dest.tab) },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                    contentDescription = stringResource(dest.labelRes)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = stringResource(dest.labelRes),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = boardTheme.accentColor,
+                                selectedTextColor = boardTheme.accentColor,
+                                unselectedIconColor = TextSecondary,
+                                unselectedTextColor = TextSecondary,
+                                indicatorColor = boardTheme.accentColor.copy(alpha = 0.16f)
+                            ),
+                            modifier = Modifier.testTag(dest.testTag)
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Crossfade(
+                targetState = activeTab,
+                animationSpec = tween(180),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                label = "tab_crossfade"
+            ) { tab ->
+                when (tab) {
+                    AppTab.PLAY -> PlayScreen(
+                        state = playState,
+                        engine = engine1,
+                        settings = settings,
+                        onSquareTapped = vm::onPlaySquareTapped,
+                        onMoveDrag = vm::onPlayMoveDrag,
+                        onPromote = vm::resolvePlayPromotion,
+                        onDismissPromotion = vm::dismissPlayPromotion,
+                        onNewGame = { color -> vm.startNewPlayGame(playerColor = color) },
+                        onUndo = vm::undoPlayMove,
+                        onFlip = vm::flipPlayBoard,
+                        onHint = vm::requestPlayHint,
+                        onResign = vm::resignPlayGame,
+                        onSavePgn = vm::saveCurrentPlayGameToPgn,
+                        onMoveTimeChange = vm::setPlayMoveTimeSec
+                    )
+                    AppTab.ARENA -> ArenaScreen(
+                        state = arenaState,
+                        engines = engines,
+                        whiteEngine = engine1,
+                        blackEngine = engine2,
+                        recentMatches = recentMatches,
+                        settings = settings,
+                        onSelectWhiteEngine = vm::setPrimaryEngine,
+                        onSelectBlackEngine = vm::setSecondaryEngine,
+                        onSwapEngines = vm::swapArenaEngines,
+                        onStartOrResume = { vm.startArenaMatch() },
+                        onPause = vm::pauseArenaMatch,
+                        onStop = vm::stopArenaMatch,
+                        onStep = vm::stepArenaSingleMove,
+                        onReset = vm::resetArenaBoard,
+                        onFlip = vm::flipArenaBoard,
+                        onSelectPly = vm::selectArenaPly,
+                        onMoveTimeChange = vm::setArenaMoveTimeSec
+                    )
+                    AppTab.ANALYSIS -> AnalysisScreen(
+                        state = analysisState,
+                        engine1 = engine1,
+                        engine2 = engine2,
+                        settings = settings,
+                        onSelectEngineSlot = vm::setAnalysisEngineSlot,
+                        onToggleAnalysis = vm::toggleAnalysis,
+                        onToggleInfinite = vm::toggleAnalysisInfinite,
+                        onFullGameSweep = vm::analyzeFullPgnGame,
+                        onMoveTimeChange = vm::setAnalysisMoveTimeSec,
+                        onMultiPvChange = vm::setAnalysisMultiPv,
+                        onSquareTapped = vm::onAnalysisSquareTapped,
+                        onMoveDrag = vm::onAnalysisMoveDrag,
+                        onSelectPly = vm::selectAnalysisPly,
+                        onFlip = vm::flipAnalysisBoard
+                    )
+                    AppTab.ENGINES -> EnginesScreen(
+                        engines = engines,
+                        settings = settings,
+                        consoleLogs = consoleLogs,
+                        isInstalling = isInstalling,
+                        onInstallFromUri = vm::installEngineFromUri,
+                        onScanOex = vm::scanOexEngines,
+                        onAssignPrimary = vm::setPrimaryEngine,
+                        onAssignSecondary = vm::setSecondaryEngine,
+                        onSaveEngineConfig = vm::updateEngineConfig,
+                        onDeleteEngine = vm::deleteEngine,
+                        onClearConsole = vm::clearConsole
+                    )
+                    AppTab.PGN -> PgnLibraryScreen(
+                        games = pgnGames,
+                        onImportPgnUri = vm::importPgnFromUri,
+                        onImportPgnText = vm::importPgnText,
+                        onLoadIntoMode = vm::loadPgnIntoMode,
+                        onDeleteGame = vm::deletePgnGame
+                    )
+                }
+            }
+        }
+
+        if (showAppearanceDialog) {
+            AppearanceSettingsDialog(
+                settings = settings,
+                onThemeSelect = vm::setBoardTheme,
+                onIntensityChange = vm::setNeonIntensity,
+                onCoordinatesToggle = vm::setShowCoordinates,
+                onLegalDotsToggle = vm::setShowLegalDots,
+                onSoundToggle = vm::setSoundEnabled,
+                onAmbientToggle = vm::setAmbientSoundEnabled,
+                onHapticsToggle = vm::setHapticsEnabled,
+                onDismiss = { showAppearanceDialog = false }
+            )
+        }
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "NeonChess UCI",
+  "description": "Ajedrez profesional con bordes de neón, sonidos, soporte PGN, motores UCI/Stockfish, duelos entre motores y análisis en tiempo real.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

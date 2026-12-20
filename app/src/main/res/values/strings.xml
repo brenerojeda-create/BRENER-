@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">NeonChess UCI</string>
+    <string name="nav_play">Jugar</string>
+    <string name="nav_arena">Duelo UCI</string>
+    <string name="nav_analysis">Análisis</string>
+    <string name="nav_engines">Motores</string>
+    <string name="nav_pgn">PGN</string>
+    <string name="action_new_game">Nueva</string>
+    <string name="action_flip">Girar</string>
+    <string name="action_undo">Deshacer</string>
+    <string name="action_hint">Pista</string>
+    <string name="action_export_pgn">Exportar PGN</string>
+    <string name="action_upload_pgn">Subir PGN</string>
+    <string name="action_install_engine">Instalar motor / APK</string>
+    <string name="action_scan_oex">Buscar APKs OEX</string>
+    <string name="action_sound_toggle">Alternar sonidos</string>
+    <string name="action_neon_settings">Estilo neón</string>
+    <string name="content_desc_chessboard">Tablero de ajedrez interactivo con bordes de neón</string>
+    <string name="content_desc_eval_bar">Barra de evaluación del motor</string>
+</resources>

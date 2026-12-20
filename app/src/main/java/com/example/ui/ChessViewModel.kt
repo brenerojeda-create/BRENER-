@@ -1,0 +1,1158 @@
+package com.example.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.NeonChessApp
+import com.example.chess.BoardSnapshot
+import com.example.chess.ChessBoard
+import com.example.chess.ChessMove
+import com.example.chess.GameStatus
+import com.example.chess.MoveClassification
+import com.example.chess.MoveRecord
+import com.example.chess.ParsedPgnGame
+import com.example.chess.PgnParser
+import com.example.chess.PieceColor
+import com.example.chess.PieceType
+import com.example.data.MatchRecordEntity
+import com.example.data.SavedPgnEntity
+import com.example.data.UserSettings
+import com.example.engine.BuiltinChessEngine
+import com.example.engine.ChessEngineSession
+import com.example.engine.ConsoleDirection
+import com.example.engine.EngineInfoLine
+import com.example.engine.EngineInstaller
+import com.example.engine.EngineProfile
+import com.example.engine.EngineStatus
+import com.example.engine.ExternalUciEngine
+import com.example.engine.UciConsoleEntry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+
+enum class AppTab { PLAY, ARENA, ANALYSIS, ENGINES, PGN }
+
+data class PendingPromotion(
+    val from: Int,
+    val to: Int,
+    val color: PieceColor
+)
+
+data class GameSessionState(
+    val initialFen: String = ChessBoard.STARTING_FEN,
+    val snapshot: BoardSnapshot = ChessBoard().snapshot(),
+    val moves: List<MoveRecord> = emptyList(),
+    val currentPly: Int = 0,
+    val selectedSquare: Int? = null,
+    val legalMovesForSelected: List<ChessMove> = emptyList(),
+    val flipped: Boolean = false,
+    val pendingPromotion: PendingPromotion? = null,
+    val title: String = "Partida libre"
+)
+
+data class PlayModeUiState(
+    val game: GameSessionState = GameSessionState(),
+    val playerColor: PieceColor = PieceColor.WHITE,
+    val isEngineThinking: Boolean = false,
+    val engineInfo: EngineInfoLine? = null,
+    val hintArrowUci: String? = null,
+    val resignResult: String? = null
+)
+
+data class ArenaModeUiState(
+    val game: GameSessionState = GameSessionState(),
+    val isRunning: Boolean = false,
+    val isPaused: Boolean = false,
+    val thinkingColor: PieceColor? = null,
+    val whiteInfo: EngineInfoLine? = null,
+    val blackInfo: EngineInfoLine? = null,
+    val whiteEngineWins: Int = 0,
+    val blackEngineWins: Int = 0,
+    val draws: Int = 0,
+    val startFromLoadedFen: Boolean = false,
+    val statusBanner: String = "Listo para iniciar duelo UCI"
+)
+
+data class AnalysisModeUiState(
+    val game: GameSessionState = GameSessionState(),
+    val isAnalyzing: Boolean = false,
+    val isFullGameSweep: Boolean = false,
+    val sweepProgress: Float = 0f,
+    val infiniteMode: Boolean = false,
+    val lines: List<EngineInfoLine> = emptyList(),
+    val selectedEngineSlot: Int = 1
+)
+
+class ChessViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as NeonChessApp
+    private val repository = app.repository
+    private val preferences = app.preferences
+    private val sound = app.soundManager
+
+    private val consoleSeq = AtomicLong(1L)
+    private val _consoleLogs = MutableStateFlow<List<UciConsoleEntry>>(emptyList())
+    val consoleLogs: StateFlow<List<UciConsoleEntry>> = _consoleLogs.asStateFlow()
+
+    private val _activeTab = MutableStateFlow(AppTab.PLAY)
+    val activeTab: StateFlow<AppTab> = _activeTab.asStateFlow()
+
+    private val _bannerMessage = MutableStateFlow<String?>(null)
+    val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
+
+    private val _isInstallingEngine = MutableStateFlow(false)
+    val isInstallingEngine: StateFlow<Boolean> = _isInstallingEngine.asStateFlow()
+
+    val settings: StateFlow<UserSettings> = preferences.settingsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = UserSettings()
+    )
+
+    val engines: StateFlow<List<EngineProfile>> = repository.enginesFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList()
+    )
+
+    val pgnGames: StateFlow<List<SavedPgnEntity>> = repository.pgnGamesFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val matchRecords: StateFlow<List<MatchRecordEntity>> = repository.matchRecordsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    private val _playState = MutableStateFlow(PlayModeUiState())
+    val playState: StateFlow<PlayModeUiState> = _playState.asStateFlow()
+
+    private val _arenaState = MutableStateFlow(ArenaModeUiState())
+    val arenaState: StateFlow<ArenaModeUiState> = _arenaState.asStateFlow()
+
+    private val _analysisState = MutableStateFlow(AnalysisModeUiState())
+    val analysisState: StateFlow<AnalysisModeUiState> = _analysisState.asStateFlow()
+
+    private val sessionCache = mutableMapOf<String, ChessEngineSession>()
+    private var playEngineJob: Job? = null
+    private var playHintJob: Job? = null
+    private var arenaJob: Job? = null
+    private var analysisJob: Job? = null
+    private var sweepJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            repository.ensureSeedData()
+            // Initialize audio settings flow sync
+            preferences.settingsFlow.collect { s ->
+                sound.soundEnabled = s.soundEnabled
+                sound.ambientEnabled = s.ambientSoundEnabled
+                sound.hapticsEnabled = s.hapticsEnabled
+                sound.updateAmbientState()
+            }
+        }
+    }
+
+    fun selectTab(tab: AppTab) {
+        _activeTab.value = tab
+    }
+
+    fun clearBanner() {
+        _bannerMessage.value = null
+    }
+
+    fun primaryEngine(): EngineProfile? {
+        val list = engines.value
+        return list.firstOrNull { it.id == settings.value.primaryEngineId } ?: list.firstOrNull()
+    }
+
+    fun secondaryEngine(): EngineProfile? {
+        val list = engines.value
+        return list.firstOrNull { it.id == settings.value.secondaryEngineId }
+            ?: list.getOrNull(1)
+            ?: list.firstOrNull()
+    }
+
+    private suspend fun getOrCreateSession(profile: EngineProfile): ChessEngineSession {
+        val existing = sessionCache[profile.id]
+        if (existing != null && existing.profile.binaryPath == profile.binaryPath) {
+            if (existing.profile != profile) {
+                existing.applyOptions(profile) { dir, msg -> logConsole(profile.name, dir, msg) }
+            }
+            return existing
+        }
+        existing?.shutdown()
+        val session = if (profile.isBuiltIn) {
+            BuiltinChessEngine(profile)
+        } else {
+            ExternalUciEngine(profile)
+        }
+        val ok = session.initialize { dir, msg -> logConsole(profile.name, dir, msg) }
+        if (!ok && !profile.isBuiltIn) {
+            val fallback = profile.copy(status = EngineStatus.ERROR)
+            repository.saveEngine(fallback)
+            _bannerMessage.value = "Motor '${profile.name}' no respondió UCI; verifica permisos o usa el motor integrado."
+        }
+        sessionCache[profile.id] = session
+        return session
+    }
+
+    private fun logConsole(engineName: String, direction: ConsoleDirection, text: String) {
+        val entry = UciConsoleEntry(
+            id = consoleSeq.getAndIncrement(),
+            engineName = engineName,
+            direction = direction,
+            text = text
+        )
+        _consoleLogs.update { current ->
+            val next = current + entry
+            if (next.size > 220) next.takeLast(220) else next
+        }
+    }
+
+    fun clearConsole() {
+        _consoleLogs.value = emptyList()
+    }
+
+    // region Settings & Preferences
+    fun setBoardTheme(id: String) = viewModelScope.launch { preferences.setBoardTheme(id) }
+    fun setNeonIntensity(v: Float) = viewModelScope.launch { preferences.setNeonIntensity(v) }
+    fun setShowCoordinates(v: Boolean) = viewModelScope.launch { preferences.setShowCoordinates(v) }
+    fun setShowLegalDots(v: Boolean) = viewModelScope.launch { preferences.setShowLegalDots(v) }
+    fun setSoundEnabled(v: Boolean) = viewModelScope.launch { preferences.setSoundEnabled(v) }
+    fun setAmbientSoundEnabled(v: Boolean) = viewModelScope.launch { preferences.setAmbientSoundEnabled(v) }
+    fun setHapticsEnabled(v: Boolean) = viewModelScope.launch { preferences.setHapticsEnabled(v) }
+    fun setAppInForeground(active: Boolean) { sound.setForeground(active) }
+    fun setPlayMoveTimeSec(sec: Int) = viewModelScope.launch { preferences.setPlayMoveTimeSec(sec) }
+    fun setArenaMoveTimeSec(sec: Int) = viewModelScope.launch { preferences.setArenaMoveTimeSec(sec) }
+    fun setAnalysisMoveTimeSec(sec: Int) = viewModelScope.launch { preferences.setAnalysisMoveTimeSec(sec) }
+    fun setAnalysisMultiPv(pv: Int) = viewModelScope.launch {
+        preferences.setAnalysisMultiPv(pv)
+        if (_analysisState.value.isAnalyzing) startAnalysis()
+    }
+    fun setPrimaryEngine(id: String) = viewModelScope.launch { preferences.setPrimaryEngine(id) }
+    fun setSecondaryEngine(id: String) = viewModelScope.launch { preferences.setSecondaryEngine(id) }
+    fun setAnalysisEngineSlot(slot: Int) = viewModelScope.launch {
+        preferences.setAnalysisEngineSlot(slot)
+        _analysisState.update { it.copy(selectedEngineSlot = slot) }
+        if (_analysisState.value.isAnalyzing) startAnalysis()
+    }
+    // endregion
+
+    // region Play vs Engine Mode
+    fun startNewPlayGame(playerColor: PieceColor = _playState.value.playerColor, startFen: String = ChessBoard.STARTING_FEN, title: String = "Partida vs Motor") {
+        playEngineJob?.cancel()
+        playHintJob?.cancel()
+        val board = ChessBoard()
+        if (!board.loadFen(startFen)) board.reset()
+
+        _playState.value = PlayModeUiState(
+            game = GameSessionState(
+                initialFen = board.toFen(),
+                snapshot = board.snapshot(),
+                flipped = playerColor == PieceColor.BLACK,
+                title = title
+            ),
+            playerColor = playerColor
+        )
+
+        viewModelScope.launch {
+            primaryEngine()?.let { p ->
+                getOrCreateSession(p).newGame { dir, msg -> logConsole(p.name, dir, msg) }
+            }
+            if (board.sideToMove != playerColor) {
+                triggerPlayEngineMove()
+            }
+        }
+    }
+
+    fun flipPlayBoard() {
+        _playState.update { it.copy(game = it.game.copy(flipped = !it.game.flipped)) }
+    }
+
+    fun resignPlayGame() {
+        playEngineJob?.cancel()
+        val winner = if (_playState.value.playerColor == PieceColor.WHITE) "Negras (Motor)" else "Blancas (Motor)"
+        sound.playGameOver()
+        _playState.update {
+            it.copy(
+                isEngineThinking = false,
+                resignResult = "Rendición · Ganan $winner"
+            )
+        }
+    }
+
+    fun undoPlayMove() {
+        playEngineJob?.cancel()
+        playHintJob?.cancel()
+        val current = _playState.value
+        if (current.game.moves.isEmpty()) return
+        val dropCount = if (current.isEngineThinking || current.game.snapshot.sideToMove != current.playerColor) 1 else 2
+        val targetPly = (current.game.currentPly - dropCount).coerceAtLeast(0)
+        val newMoves = current.game.moves.take(targetPly)
+        val board = rebuildBoard(current.game.initialFen, newMoves)
+        val lastMove = newMoves.lastOrNull()?.move
+        _playState.update {
+            it.copy(
+                game = it.game.copy(
+                    snapshot = board.snapshot(lastMove),
+                    moves = newMoves,
+                    currentPly = targetPly,
+                    selectedSquare = null,
+                    legalMovesForSelected = emptyList()
+                ),
+                isEngineThinking = false,
+                hintArrowUci = null,
+                resignResult = null
+            )
+        }
+    }
+
+    fun onPlaySquareTapped(sq: Int) {
+        val state = _playState.value
+        if (state.isEngineThinking || state.resignResult != null) return
+        if (state.game.snapshot.status.isOver) return
+        if (state.game.snapshot.sideToMove != state.playerColor) return
+
+        val board = rebuildBoard(state.game.initialFen, state.game.moves.take(state.game.currentPly))
+        val sel = state.game.selectedSquare
+        val clickedPiece = board.pieceAt(sq)
+
+        if (sel != null) {
+            val matching = state.game.legalMovesForSelected.filter { it.to == sq }
+            if (matching.isNotEmpty()) {
+                if (matching.size > 1 && matching.any { it.promotion != null }) {
+                    _playState.update {
+                        it.copy(game = it.game.copy(pendingPromotion = PendingPromotion(sel, sq, state.playerColor)))
+                    }
+                } else {
+                    commitPlayMove(matching.first())
+                }
+                return
+            }
+        }
+
+        if (clickedPiece != null && clickedPiece.color == state.playerColor) {
+            val legal = board.legalMovesFrom(sq)
+            _playState.update {
+                it.copy(game = it.game.copy(selectedSquare = sq, legalMovesForSelected = legal))
+            }
+        } else {
+            _playState.update {
+                it.copy(game = it.game.copy(selectedSquare = null, legalMovesForSelected = emptyList()))
+            }
+        }
+    }
+
+    fun onPlayMoveDrag(fromSq: Int, toSq: Int) {
+        val state = _playState.value
+        if (state.isEngineThinking || state.resignResult != null || state.game.snapshot.status.isOver) return
+        if (state.game.snapshot.sideToMove != state.playerColor) return
+        val board = rebuildBoard(state.game.initialFen, state.game.moves.take(state.game.currentPly))
+        val matching = board.legalMovesFrom(fromSq).filter { it.to == toSq }
+        if (matching.isNotEmpty()) {
+            if (matching.size > 1 && matching.any { it.promotion != null }) {
+                _playState.update {
+                    it.copy(game = it.game.copy(pendingPromotion = PendingPromotion(fromSq, toSq, state.playerColor)))
+                }
+            } else {
+                commitPlayMove(matching.first())
+            }
+        }
+    }
+
+    fun resolvePlayPromotion(type: PieceType) {
+        val pending = _playState.value.game.pendingPromotion ?: return
+        val board = rebuildBoard(_playState.value.game.initialFen, _playState.value.game.moves)
+        val mv = board.legalMovesFrom(pending.from).firstOrNull { it.to == pending.to && it.promotion == type }
+        _playState.update { it.copy(game = it.game.copy(pendingPromotion = null)) }
+        if (mv != null) commitPlayMove(mv)
+    }
+
+    fun dismissPlayPromotion() {
+        _playState.update { it.copy(game = it.game.copy(pendingPromotion = null)) }
+    }
+
+    private fun commitPlayMove(move: ChessMove) {
+        val current = _playState.value
+        val activeMoves = current.game.moves.take(current.game.currentPly)
+        val board = rebuildBoard(current.game.initialFen, activeMoves)
+        val san = board.toSan(move)
+        val uci = move.toUci()
+        board.makeMove(move)
+        val snap = board.snapshot(move)
+        playSoundForMove(move, snap.status)
+
+        val rec = MoveRecord(
+            move = move,
+            san = san,
+            uci = uci,
+            fenAfter = snap.fen,
+            evalCpWhite = current.engineInfo?.scoreCpWhite
+        )
+        val nextMoves = activeMoves + rec
+        _playState.update {
+            it.copy(
+                game = it.game.copy(
+                    snapshot = snap,
+                    moves = nextMoves,
+                    currentPly = nextMoves.size,
+                    selectedSquare = null,
+                    legalMovesForSelected = emptyList()
+                ),
+                hintArrowUci = null
+            )
+        }
+
+        if (!snap.status.isOver && snap.sideToMove != current.playerColor) {
+            triggerPlayEngineMove()
+        }
+    }
+
+    fun requestPlayHint() {
+        val state = _playState.value
+        if (state.isEngineThinking || state.game.snapshot.status.isOver) return
+        val engineProfile = primaryEngine() ?: return
+        playHintJob?.cancel()
+        playHintJob = viewModelScope.launch {
+            _playState.update { it.copy(isEngineThinking = true) }
+            val session = getOrCreateSession(engineProfile)
+            val result = session.search(
+                fen = state.game.snapshot.fen,
+                moveTimeMs = 2000L,
+                multiPv = 1,
+                infinite = false,
+                onInfo = { lines ->
+                    _playState.update { it.copy(engineInfo = lines.firstOrNull()) }
+                },
+                onLog = { dir, msg -> logConsole(engineProfile.name, dir, msg) }
+            )
+            _playState.update {
+                it.copy(
+                    isEngineThinking = false,
+                    hintArrowUci = result.bestMoveUci
+                )
+            }
+        }
+    }
+
+    private fun triggerPlayEngineMove() {
+        val engineProfile = primaryEngine() ?: return
+        playEngineJob?.cancel()
+        playEngineJob = viewModelScope.launch {
+            _playState.update { it.copy(isEngineThinking = true, hintArrowUci = null) }
+            val session = getOrCreateSession(engineProfile)
+            val fen = _playState.value.game.snapshot.fen
+            val moveTimeMs = settings.value.playMoveTimeSec * 1000L
+
+            val result = session.search(
+                fen = fen,
+                moveTimeMs = moveTimeMs,
+                multiPv = 1,
+                infinite = false,
+                onInfo = { lines ->
+                    _playState.update { it.copy(engineInfo = lines.firstOrNull()) }
+                },
+                onLog = { dir, msg -> logConsole(engineProfile.name, dir, msg) }
+            )
+
+            val bestUci = result.bestMoveUci
+            val board = rebuildBoard(_playState.value.game.initialFen, _playState.value.game.moves)
+            val move = bestUci?.let { board.moveFromUci(it) } ?: board.generateLegalMoves(false).firstOrNull()
+            if (move != null && !_playState.value.game.snapshot.status.isOver) {
+                val san = board.toSan(move)
+                board.makeMove(move)
+                val snap = board.snapshot(move)
+                val info = result.lines.firstOrNull()
+                playSoundForMove(move, snap.status)
+                val rec = MoveRecord(
+                    move = move,
+                    san = san,
+                    uci = move.toUci(),
+                    fenAfter = snap.fen,
+                    evalCpWhite = info?.scoreCpWhite,
+                    mateWhite = info?.mateInWhite
+                )
+                _playState.update {
+                    val nextMoves = it.game.moves + rec
+                    it.copy(
+                        game = it.game.copy(
+                            snapshot = snap,
+                            moves = nextMoves,
+                            currentPly = nextMoves.size
+                        ),
+                        engineInfo = info ?: it.engineInfo,
+                        isEngineThinking = false
+                    )
+                }
+            } else {
+                _playState.update { it.copy(isEngineThinking = false) }
+            }
+        }
+    }
+
+    fun saveCurrentPlayGameToPgn() = viewModelScope.launch {
+        val state = _playState.value
+        if (state.game.moves.isEmpty()) {
+            _bannerMessage.value = "Juega al menos una jugada para guardar el PGN."
+            return@launch
+        }
+        val pgn = buildPgnForSession(
+            event = "Partida vs ${primaryEngine()?.name ?: "Motor"}",
+            white = if (state.playerColor == PieceColor.WHITE) "Jugador" else (primaryEngine()?.name ?: "Motor"),
+            black = if (state.playerColor == PieceColor.BLACK) "Jugador" else (primaryEngine()?.name ?: "Motor"),
+            game = state.game,
+            resignResult = state.resignResult
+        )
+        PgnParser.parseSingle(pgn)?.let {
+            repository.savePgnGame(it)
+            _bannerMessage.value = "Partida guardada en tu biblioteca PGN."
+        }
+    }
+    // endregion
+
+    // region Engine vs Engine Arena Mode
+    fun startArenaMatch(startFen: String? = null) {
+        val whiteProfile = primaryEngine() ?: return
+        val blackProfile = secondaryEngine() ?: return
+        arenaJob?.cancel()
+
+        val initialFen = startFen ?: _arenaState.value.game.initialFen
+        val board = ChessBoard()
+        if (!board.loadFen(initialFen)) board.reset()
+
+        val keepExistingMoves = startFen == null && _arenaState.value.isPaused && !_arenaState.value.game.snapshot.status.isOver
+        if (!keepExistingMoves) {
+            _arenaState.update {
+                it.copy(
+                    game = GameSessionState(
+                        initialFen = board.toFen(),
+                        snapshot = board.snapshot(),
+                        title = "${whiteProfile.name} vs ${blackProfile.name}"
+                    ),
+                    whiteInfo = null,
+                    blackInfo = null,
+                    isRunning = true,
+                    isPaused = false,
+                    statusBanner = "Duelo en marcha (${settings.value.arenaMoveTimeSec}s/jugada)"
+                )
+            }
+        } else {
+            _arenaState.update {
+                it.copy(isRunning = true, isPaused = false, statusBanner = "Duelo reanudado")
+            }
+        }
+
+        arenaJob = viewModelScope.launch {
+            val whiteSession = getOrCreateSession(whiteProfile)
+            val blackSession = getOrCreateSession(blackProfile)
+            if (!keepExistingMoves) {
+                whiteSession.newGame { d, m -> logConsole(whiteProfile.name, d, m) }
+                blackSession.newGame { d, m -> logConsole(blackProfile.name, d, m) }
+            }
+
+            while (_arenaState.value.isRunning && !_arenaState.value.isPaused) {
+                val cur = _arenaState.value
+                if (cur.game.snapshot.status.isOver || cur.game.moves.size >= 240) {
+                    finalizeArenaGame(whiteProfile.name, blackProfile.name)
+                    break
+                }
+                val isWhiteTurn = cur.game.snapshot.sideToMove == PieceColor.WHITE
+                val activeProfile = if (isWhiteTurn) whiteProfile else blackProfile
+                val activeSession = if (isWhiteTurn) whiteSession else blackSession
+
+                _arenaState.update {
+                    it.copy(
+                        thinkingColor = cur.game.snapshot.sideToMove,
+                        statusBanner = "Turno: ${activeProfile.name} (${settings.value.arenaMoveTimeSec}s)"
+                    )
+                }
+
+                val moveTimeMs = settings.value.arenaMoveTimeSec * 1000L
+                val result = activeSession.search(
+                    fen = cur.game.snapshot.fen,
+                    moveTimeMs = moveTimeMs,
+                    multiPv = 1,
+                    infinite = false,
+                    onInfo = { lines ->
+                        val top = lines.firstOrNull()
+                        _arenaState.update { st ->
+                            if (isWhiteTurn) st.copy(whiteInfo = top) else st.copy(blackInfo = top)
+                        }
+                    },
+                    onLog = { d, m -> logConsole(activeProfile.name, d, m) }
+                )
+
+                if (!_arenaState.value.isRunning || _arenaState.value.isPaused) break
+
+                val b = rebuildBoard(_arenaState.value.game.initialFen, _arenaState.value.game.moves)
+                val move = result.bestMoveUci?.let { b.moveFromUci(it) } ?: b.generateLegalMoves(false).firstOrNull()
+                if (move == null) {
+                    finalizeArenaGame(whiteProfile.name, blackProfile.name)
+                    break
+                }
+                val san = b.toSan(move)
+                b.makeMove(move)
+                val snap = b.snapshot(move)
+                val info = result.lines.firstOrNull()
+                playSoundForMove(move, snap.status)
+                val rec = MoveRecord(
+                    move = move,
+                    san = san,
+                    uci = move.toUci(),
+                    fenAfter = snap.fen,
+                    evalCpWhite = info?.scoreCpWhite,
+                    mateWhite = info?.mateInWhite
+                )
+
+                _arenaState.update { st ->
+                    val nextMoves = st.game.moves + rec
+                    st.copy(
+                        game = st.game.copy(
+                            snapshot = snap,
+                            moves = nextMoves,
+                            currentPly = nextMoves.size
+                        ),
+                        whiteInfo = if (isWhiteTurn) info ?: st.whiteInfo else st.whiteInfo,
+                        blackInfo = if (!isWhiteTurn) info ?: st.blackInfo else st.blackInfo,
+                        thinkingColor = null
+                    )
+                }
+                if (snap.status.isOver) {
+                    finalizeArenaGame(whiteProfile.name, blackProfile.name)
+                    break
+                }
+                delay(180L)
+            }
+        }
+    }
+
+    fun stepArenaSingleMove() {
+        val whiteProfile = primaryEngine() ?: return
+        val blackProfile = secondaryEngine() ?: return
+        if (_arenaState.value.isRunning && !_arenaState.value.isPaused) return
+        if (_arenaState.value.game.snapshot.status.isOver) return
+
+        arenaJob?.cancel()
+        arenaJob = viewModelScope.launch {
+            val isWhiteTurn = _arenaState.value.game.snapshot.sideToMove == PieceColor.WHITE
+            val profile = if (isWhiteTurn) whiteProfile else blackProfile
+            val session = getOrCreateSession(profile)
+            _arenaState.update { it.copy(thinkingColor = _arenaState.value.game.snapshot.sideToMove, statusBanner = "Calculando jugada única: ${profile.name}") }
+
+            val result = session.search(
+                fen = _arenaState.value.game.snapshot.fen,
+                moveTimeMs = settings.value.arenaMoveTimeSec * 1000L,
+                multiPv = 1,
+                infinite = false,
+                onInfo = { lines ->
+                    val top = lines.firstOrNull()
+                    _arenaState.update { st -> if (isWhiteTurn) st.copy(whiteInfo = top) else st.copy(blackInfo = top) }
+                },
+                onLog = { d, m -> logConsole(profile.name, d, m) }
+            )
+
+            val b = rebuildBoard(_arenaState.value.game.initialFen, _arenaState.value.game.moves)
+            val move = result.bestMoveUci?.let { b.moveFromUci(it) } ?: b.generateLegalMoves(false).firstOrNull()
+            if (move != null) {
+                val san = b.toSan(move)
+                b.makeMove(move)
+                val snap = b.snapshot(move)
+                playSoundForMove(move, snap.status)
+                val rec = MoveRecord(move, san, move.toUci(), snap.fen, result.lines.firstOrNull()?.scoreCpWhite, result.lines.firstOrNull()?.mateInWhite)
+                _arenaState.update { st ->
+                    val next = st.game.moves + rec
+                    st.copy(
+                        game = st.game.copy(snapshot = snap, moves = next, currentPly = next.size),
+                        thinkingColor = null,
+                        statusBanner = "Jugada: $san"
+                    )
+                }
+            } else {
+                _arenaState.update { it.copy(thinkingColor = null) }
+            }
+        }
+    }
+
+    fun pauseArenaMatch() {
+        primaryEngine()?.let { sessionCache[it.id]?.stop() }
+        secondaryEngine()?.let { sessionCache[it.id]?.stop() }
+        _arenaState.update { it.copy(isPaused = true, thinkingColor = null, statusBanner = "Duelo en pausa") }
+    }
+
+    fun stopArenaMatch() {
+        primaryEngine()?.let { sessionCache[it.id]?.stop() }
+        secondaryEngine()?.let { sessionCache[it.id]?.stop() }
+        arenaJob?.cancel()
+        _arenaState.update {
+            it.copy(isRunning = false, isPaused = false, thinkingColor = null, statusBanner = "Duelo detenido")
+        }
+    }
+
+    fun resetArenaBoard() {
+        stopArenaMatch()
+        _arenaState.update {
+            it.copy(
+                game = GameSessionState(title = "Duelo UCI"),
+                whiteInfo = null,
+                blackInfo = null,
+                statusBanner = "Tablero reiniciado"
+            )
+        }
+    }
+
+    fun swapArenaEngines() {
+        val p1 = settings.value.primaryEngineId
+        val p2 = settings.value.secondaryEngineId
+        viewModelScope.launch {
+            preferences.setPrimaryEngine(p2)
+            preferences.setSecondaryEngine(p1)
+            _bannerMessage.value = "Motores intercambiados (Blancas ↔ Negras)."
+        }
+    }
+
+    fun flipArenaBoard() {
+        _arenaState.update { it.copy(game = it.game.copy(flipped = !it.game.flipped)) }
+    }
+
+    private suspend fun finalizeArenaGame(whiteName: String, blackName: String) {
+        val st = _arenaState.value
+        val resultStr = when (st.game.snapshot.status) {
+            GameStatus.CHECKMATE_WHITE_WINS -> "1-0"
+            GameStatus.CHECKMATE_BLACK_WINS -> "0-1"
+            else -> "1/2-1/2"
+        }
+        val pgn = buildPgnForSession("Duelo UCI (${settings.value.arenaMoveTimeSec}s)", whiteName, blackName, st.game, resultStr)
+        repository.recordMatch(whiteName, blackName, resultStr, st.game.moves.size, settings.value.arenaMoveTimeSec, pgn)
+        _arenaState.update {
+            it.copy(
+                isRunning = false,
+                isPaused = false,
+                thinkingColor = null,
+                whiteEngineWins = it.whiteEngineWins + if (resultStr == "1-0") 1 else 0,
+                blackEngineWins = it.blackEngineWins + if (resultStr == "0-1") 1 else 0,
+                draws = it.draws + if (resultStr == "1/2-1/2") 1 else 0,
+                statusBanner = "Finalizado: $resultStr · ${st.game.snapshot.status.spanishLabel}"
+            )
+        }
+    }
+
+    fun selectArenaPly(ply: Int) {
+        val st = _arenaState.value
+        val safe = ply.coerceIn(0, st.game.moves.size)
+        val board = rebuildBoard(st.game.initialFen, st.game.moves.take(safe))
+        _arenaState.update {
+            it.copy(game = it.game.copy(currentPly = safe, snapshot = board.snapshot(it.game.moves.getOrNull(safe - 1)?.move)))
+        }
+    }
+    // endregion
+
+    // region Full Analysis Mode
+    fun toggleAnalysis() {
+        if (_analysisState.value.isAnalyzing) stopAnalysis() else startAnalysis()
+    }
+
+    fun startAnalysis() {
+        val engineProfile = if (_analysisState.value.selectedEngineSlot == 1) primaryEngine() else secondaryEngine()
+        if (engineProfile == null) return
+        analysisJob?.cancel()
+        sweepJob?.cancel()
+
+        val st = _analysisState.value
+        val fen = st.game.snapshot.fen
+        val multiPv = settings.value.analysisMultiPv
+        val timeMs = settings.value.analysisMoveTimeSec * 1000L
+        val infinite = st.infiniteMode
+
+        _analysisState.update { it.copy(isAnalyzing = true, isFullGameSweep = false) }
+        analysisJob = viewModelScope.launch {
+            val session = getOrCreateSession(engineProfile)
+            session.search(
+                fen = fen,
+                moveTimeMs = if (infinite) null else timeMs,
+                multiPv = multiPv,
+                infinite = infinite,
+                onInfo = { lines ->
+                    _analysisState.update { it.copy(lines = lines) }
+                },
+                onLog = { d, m -> logConsole(engineProfile.name, d, m) }
+            )
+            _analysisState.update { it.copy(isAnalyzing = false) }
+        }
+    }
+
+    fun stopAnalysis() {
+        val engineProfile = if (_analysisState.value.selectedEngineSlot == 1) primaryEngine() else secondaryEngine()
+        engineProfile?.let { sessionCache[it.id]?.stop() }
+        analysisJob?.cancel()
+        sweepJob?.cancel()
+        _analysisState.update { it.copy(isAnalyzing = false, isFullGameSweep = false) }
+    }
+
+    fun toggleAnalysisInfinite() {
+        _analysisState.update { it.copy(infiniteMode = !it.infiniteMode) }
+        if (_analysisState.value.isAnalyzing) startAnalysis()
+    }
+
+    fun flipAnalysisBoard() {
+        _analysisState.update { it.copy(game = it.game.copy(flipped = !it.game.flipped)) }
+    }
+
+    fun onAnalysisSquareTapped(sq: Int) {
+        val st = _analysisState.value
+        val board = rebuildBoard(st.game.initialFen, st.game.moves.take(st.game.currentPly))
+        val sel = st.game.selectedSquare
+        val clicked = board.pieceAt(sq)
+
+        if (sel != null) {
+            val matching = st.game.legalMovesForSelected.filter { it.to == sq }
+            if (matching.isNotEmpty()) {
+                val mv = matching.firstOrNull { it.promotion == null || it.promotion == PieceType.QUEEN } ?: matching.first()
+                applyAnalysisMove(mv)
+                return
+            }
+        }
+        if (clicked != null && clicked.color == board.sideToMove) {
+            _analysisState.update {
+                it.copy(game = it.game.copy(selectedSquare = sq, legalMovesForSelected = board.legalMovesFrom(sq)))
+            }
+        } else {
+            _analysisState.update {
+                it.copy(game = it.game.copy(selectedSquare = null, legalMovesForSelected = emptyList()))
+            }
+        }
+    }
+
+    fun onAnalysisMoveDrag(fromSq: Int, toSq: Int) {
+        val st = _analysisState.value
+        val board = rebuildBoard(st.game.initialFen, st.game.moves.take(st.game.currentPly))
+        val mv = board.legalMovesFrom(fromSq).firstOrNull { it.to == toSq && (it.promotion == null || it.promotion == PieceType.QUEEN) }
+        if (mv != null) applyAnalysisMove(mv)
+    }
+
+    private fun applyAnalysisMove(move: ChessMove) {
+        val wasAnalyzing = _analysisState.value.isAnalyzing
+        stopAnalysis()
+        val st = _analysisState.value
+        val baseMoves = st.game.moves.take(st.game.currentPly)
+        val board = rebuildBoard(st.game.initialFen, baseMoves)
+        val san = board.toSan(move)
+        board.makeMove(move)
+        val snap = board.snapshot(move)
+        playSoundForMove(move, snap.status)
+        val nextMoves = baseMoves + MoveRecord(move, san, move.toUci(), snap.fen)
+        _analysisState.update {
+            it.copy(
+                game = it.game.copy(
+                    snapshot = snap,
+                    moves = nextMoves,
+                    currentPly = nextMoves.size,
+                    selectedSquare = null,
+                    legalMovesForSelected = emptyList()
+                ),
+                lines = emptyList()
+            )
+        }
+        if (wasAnalyzing) startAnalysis()
+    }
+
+    fun selectAnalysisPly(ply: Int) {
+        val wasAnalyzing = _analysisState.value.isAnalyzing
+        if (wasAnalyzing && !_analysisState.value.isFullGameSweep) stopAnalysis()
+        val st = _analysisState.value
+        val safe = ply.coerceIn(0, st.game.moves.size)
+        val board = rebuildBoard(st.game.initialFen, st.game.moves.take(safe))
+        _analysisState.update {
+            it.copy(
+                game = it.game.copy(
+                    currentPly = safe,
+                    snapshot = board.snapshot(st.game.moves.getOrNull(safe - 1)?.move),
+                    selectedSquare = null,
+                    legalMovesForSelected = emptyList()
+                )
+            )
+        }
+        if (wasAnalyzing && !_analysisState.value.isFullGameSweep) startAnalysis()
+    }
+
+    fun analyzeFullPgnGame() {
+        val st = _analysisState.value
+        if (st.game.moves.isEmpty()) {
+            _bannerMessage.value = "Carga o juega una partida antes de analizarla completa."
+            return
+        }
+        val engineProfile = (if (st.selectedEngineSlot == 1) primaryEngine() else secondaryEngine()) ?: return
+        stopAnalysis()
+        val perMoveMs = (settings.value.analysisMoveTimeSec.coerceIn(1, 6) * 400L).coerceAtMost(2000L)
+
+        _analysisState.update { it.copy(isAnalyzing = true, isFullGameSweep = true, sweepProgress = 0f) }
+        sweepJob = viewModelScope.launch {
+            val session = getOrCreateSession(engineProfile)
+            val board = ChessBoard()
+            board.loadFen(st.game.initialFen)
+            val updated = st.game.moves.toMutableList()
+
+            var prevEvalWhite = 20 // slight starting white advantage
+            for (idx in updated.indices) {
+                if (!_analysisState.value.isFullGameSweep) break
+                val rec = updated[idx]
+                val sideBeforeMove = board.sideToMove
+                val resBefore = session.search(
+                    fen = board.toFen(),
+                    moveTimeMs = perMoveMs,
+                    multiPv = 1,
+                    infinite = false,
+                    onInfo = { lines -> _analysisState.value = _analysisState.value.copy(lines = lines) },
+                    onLog = { d, m -> logConsole(engineProfile.name, d, m) }
+                )
+                val bestUci = resBefore.bestMoveUci
+                val bestEvalWhite = resBefore.lines.firstOrNull()?.scoreCpWhite ?: prevEvalWhite
+
+                board.makeMove(rec.move)
+                val afterRes = session.search(
+                    fen = board.toFen(),
+                    moveTimeMs = (perMoveMs * 0.65f).toLong().coerceAtLeast(350L),
+                    multiPv = 1,
+                    infinite = false,
+                    onInfo = {},
+                    onLog = { d, m -> logConsole(engineProfile.name, d, m) }
+                )
+                val evalAfterWhite = afterRes.lines.firstOrNull()?.scoreCpWhite ?: bestEvalWhite
+                val mateAfter = afterRes.lines.firstOrNull()?.mateInWhite
+
+                val cpLoss = if (sideBeforeMove == PieceColor.WHITE) {
+                    (bestEvalWhite - evalAfterWhite).coerceAtLeast(0)
+                } else {
+                    (evalAfterWhite - bestEvalWhite).coerceAtLeast(0)
+                }
+                val classification = if (bestUci == rec.uci) {
+                    MoveClassification.BEST
+                } else {
+                    MoveClassification.fromCpLoss(cpLoss)
+                }
+
+                updated[idx] = rec.copy(
+                    evalCpWhite = evalAfterWhite,
+                    mateWhite = mateAfter,
+                    classification = classification,
+                    bestMoveUci = bestUci,
+                    cpLoss = cpLoss
+                )
+                prevEvalWhite = evalAfterWhite
+
+                _analysisState.update {
+                    it.copy(
+                        game = it.game.copy(moves = updated.toList()),
+                        sweepProgress = (idx + 1f) / updated.size.toFloat()
+                    )
+                }
+            }
+            _analysisState.update {
+                it.copy(isAnalyzing = false, isFullGameSweep = false, sweepProgress = 1f)
+            }
+            _bannerMessage.value = "Análisis completo finalizado (${updated.size} jugadas)."
+        }
+    }
+    // endregion
+
+    // region PGN Import & Dispatch
+    fun importPgnFromUri(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        try {
+            val content = app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                ?: run {
+                    _bannerMessage.value = "No se pudo leer el archivo PGN."
+                    return@launch
+                }
+            importPgnText(content)
+        } catch (e: Exception) {
+            _bannerMessage.value = "Error leyendo PGN: ${e.message}"
+        }
+    }
+
+    fun importPgnText(rawText: String) = viewModelScope.launch(Dispatchers.IO) {
+        val games = PgnParser.parseMultiple(rawText)
+        if (games.isEmpty()) {
+            _bannerMessage.value = "No se encontraron partidas válidas en el texto PGN."
+            return@launch
+        }
+        games.forEach { repository.savePgnGame(it) }
+        _bannerMessage.value = if (games.size == 1) {
+            "1 partida PGN importada: ${games.first().white} vs ${games.first().black}"
+        } else {
+            "${games.size} partidas PGN importadas."
+        }
+    }
+
+    fun deletePgnGame(id: Long) = viewModelScope.launch { repository.deletePgnGame(id) }
+
+    fun loadPgnIntoMode(entity: SavedPgnEntity, targetTab: AppTab) {
+        val parsed = PgnParser.parseSingle(entity.rawPgn) ?: return
+        val session = buildGameSessionFromPgn(parsed)
+        when (targetTab) {
+            AppTab.PLAY -> {
+                playEngineJob?.cancel()
+                _playState.value = PlayModeUiState(
+                    game = session,
+                    playerColor = session.snapshot.sideToMove
+                )
+            }
+            AppTab.ARENA -> {
+                stopArenaMatch()
+                _arenaState.update {
+                    it.copy(
+                        game = session,
+                        startFromLoadedFen = true,
+                        statusBanner = "PGN cargado: ${parsed.white} vs ${parsed.black}"
+                    )
+                }
+            }
+            AppTab.ANALYSIS -> {
+                stopAnalysis()
+                _analysisState.update {
+                    it.copy(game = session, lines = emptyList())
+                }
+            }
+            else -> Unit
+        }
+        _activeTab.value = targetTab
+        _bannerMessage.value = "Cargada '${parsed.event}' (${parsed.sanMoves.size} medias jugadas)."
+    }
+
+    private fun buildGameSessionFromPgn(parsed: ParsedPgnGame): GameSessionState {
+        val board = ChessBoard()
+        if (!board.loadFen(parsed.initialFen)) board.reset()
+        val initialFen = board.toFen()
+        val records = mutableListOf<MoveRecord>()
+        for (uci in parsed.uciMoves) {
+            val mv = board.moveFromUci(uci) ?: break
+            val san = board.toSan(mv)
+            board.makeMove(mv)
+            records.add(MoveRecord(mv, san, mv.toUci(), board.toFen()))
+        }
+        return GameSessionState(
+            initialFen = initialFen,
+            snapshot = board.snapshot(records.lastOrNull()?.move),
+            moves = records,
+            currentPly = records.size,
+            title = "${parsed.white} vs ${parsed.black}"
+        )
+    }
+    // endregion
+
+    // region Engine Manager
+    fun installEngineFromUri(uri: Uri) {
+        viewModelScope.launch {
+            _isInstallingEngine.value = true
+            val result = EngineInstaller.importFromUri(app, uri)
+            if (result.profile != null) {
+                repository.saveEngine(result.profile)
+                logConsole(result.profile.name, ConsoleDirection.SYS, result.message)
+            }
+            _bannerMessage.value = result.message
+            _isInstallingEngine.value = false
+        }
+    }
+
+    fun scanOexEngines() {
+        viewModelScope.launch {
+            _isInstallingEngine.value = true
+            val found = withContext(Dispatchers.IO) { EngineInstaller.scanInstalledOexEngines(app) }
+            if (found.isEmpty()) {
+                _bannerMessage.value = "No se detectaron APKs OEX (Stockfish/etc.) instalados en este dispositivo."
+            } else {
+                found.forEach { repository.saveEngine(it) }
+                _bannerMessage.value = "Se detectaron ${found.size} motores OEX."
+            }
+            _isInstallingEngine.value = false
+        }
+    }
+
+    fun updateEngineConfig(updated: EngineProfile) {
+        viewModelScope.launch {
+            repository.saveEngine(updated)
+            sessionCache[updated.id]?.applyOptions(updated) { d, m -> logConsole(updated.name, d, m) }
+            _bannerMessage.value = "Configuración UCI guardada para ${updated.name}."
+        }
+    }
+
+    fun deleteEngine(profile: EngineProfile) {
+        if (profile.isBuiltIn) return
+        viewModelScope.launch {
+            sessionCache.remove(profile.id)?.shutdown()
+            repository.deleteEngine(profile.id)
+            _bannerMessage.value = "Motor '${profile.name}' eliminado."
+        }
+    }
+
+    fun clearMatchRecords() = viewModelScope.launch { repository.clearMatches() }
+    // endregion
+
+    // region Helpers
+    private fun rebuildBoard(initialFen: String, moves: List<MoveRecord>): ChessBoard {
+        val board = ChessBoard()
+        if (!board.loadFen(initialFen)) board.reset()
+        moves.forEach { board.makeMove(it.move) }
+        return board
+    }
+
+    private fun playSoundForMove(move: ChessMove, status: GameStatus) {
+        when {
+            status.isOver -> sound.playGameOver()
+            status == GameStatus.CHECK -> sound.playCheck()
+            move.promotion != null -> sound.playPromotion()
+            move.isCastleKingSide || move.isCastleQueenSide -> sound.playCastle()
+            move.isCapture -> sound.playCapture()
+            else -> sound.playMove()
+        }
+    }
+
+    fun buildPgnForSession(
+        event: String,
+        white: String,
+        black: String,
+        game: GameSessionState,
+        resignResult: String? = null
+    ): String {
+        val result = when {
+            resignResult != null && resignResult.contains("1-0") -> "1-0"
+            resignResult != null && resignResult.contains("0-1") -> "0-1"
+            game.snapshot.status == GameStatus.CHECKMATE_WHITE_WINS -> "1-0"
+            game.snapshot.status == GameStatus.CHECKMATE_BLACK_WINS -> "0-1"
+            game.snapshot.status.isOver -> "1/2-1/2"
+            else -> "*"
+        }
+        val today = SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())
+        return PgnParser.exportPgn(
+            event = event,
+            white = white,
+            black = black,
+            result = result,
+            initialFen = game.initialFen,
+            sanMoves = game.moves.map { it.san },
+            date = today
+        )
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        sound.setForeground(false)
+        sessionCache.values.forEach { it.shutdown() }
+        sessionCache.clear()
+    }
+    // endregion
+}
