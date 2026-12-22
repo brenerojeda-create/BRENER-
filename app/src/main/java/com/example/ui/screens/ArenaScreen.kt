@@ -202,6 +202,7 @@ fun ArenaScreen(
             )
 
             // Neon Chessboard (un-shrunk for tablets)
+            val arenaGhostMs = if (settings.arenaMoveTimeSec < 6) 1000L else 2000L
             NeonChessBoard(
                 snapshot = state.game.snapshot,
                 selectedSquare = null,
@@ -212,6 +213,8 @@ fun ArenaScreen(
                 showCoordinates = settings.showCoordinates,
                 showLegalDots = false,
                 showCracks = settings.showCracks,
+                captureGhost = state.game.lastCaptureGhost,
+                captureGhostDurationMs = arenaGhostMs,
                 onSquareTapped = {},
                 onMoveDrag = { _, _ -> },
                 modifier = Modifier.fillMaxWidth()

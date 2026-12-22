@@ -63,7 +63,13 @@ import com.example.data.UserSettings
 import com.example.engine.ConsoleDirection
 import com.example.engine.EngineProfile
 import com.example.engine.EngineStatus
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.input.KeyboardType
 import com.example.engine.UciConsoleEntry
+import com.example.engine.UciOptionDef
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalBoardTheme
 import com.example.ui.theme.NeonAmber
@@ -87,11 +93,14 @@ fun EnginesScreen(
     settings: UserSettings,
     consoleLogs: List<UciConsoleEntry>,
     isInstalling: Boolean,
+    engineOptionDefs: Map<String, List<UciOptionDef>>,
+    isProbingOptions: Boolean,
     onInstallFromUri: (android.net.Uri) -> Unit,
     onScanOex: () -> Unit,
     onAssignPrimary: (String) -> Unit,
     onAssignSecondary: (String) -> Unit,
     onSaveEngineConfig: (EngineProfile) -> Unit,
+    onProbeEngineOptions: (EngineProfile) -> Unit,
     onDeleteEngine: (EngineProfile) -> Unit,
     onClearConsole: () -> Unit,
     modifier: Modifier = Modifier
@@ -273,6 +282,9 @@ fun EnginesScreen(
     editingEngine?.let { target ->
         UciConfigDialog(
             profile = target,
+            detectedOptions = engineOptionDefs[target.id].orEmpty(),
+            isProbingOptions = isProbingOptions,
+            onProbeOptions = { onProbeEngineOptions(target) },
             onSave = { updated ->
                 editingEngine = null
                 onSaveEngineConfig(updated)
@@ -426,6 +438,9 @@ private fun MiniTag(text: String, color: androidx.compose.ui.graphics.Color) {
 @Composable
 private fun UciConfigDialog(
     profile: EngineProfile,
+    detectedOptions: List<UciOptionDef>,
+    isProbingOptions: Boolean,
+    onProbeOptions: () -> Unit,
     onSave: (EngineProfile) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -440,6 +455,22 @@ private fun UciConfigDialog(
     var customOpts by remember { mutableStateOf(profile.customOptions.toMutableMap()) }
     var newOptName by remember { mutableStateOf("") }
     var newOptVal by remember { mutableStateOf("") }
+    var optionFilter by remember { mutableStateOf("") }
+
+    val standardNames = remember {
+        setOf("hash", "threads", "ponder", "multipv", "skill level", "contempt", "move overhead")
+    }
+    val extraOptions = remember(detectedOptions, optionFilter) {
+        detectedOptions
+            .filter { it.type != "button" && it.name.lowercase() !in standardNames }
+            .filter { optionFilter.isBlank() || it.name.contains(optionFilter.trim(), ignoreCase = true) }
+    }
+
+    LaunchedEffect(profile.id) {
+        if (!profile.isBuiltIn && detectedOptions.isEmpty()) {
+            onProbeOptions()
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -559,7 +590,223 @@ private fun UciConfigDialog(
                     }
                 }
 
+                // Detected native UCI options from the engine (e.g. ShashChess Tal/Capablanca/Petrosian!)
+                if (!profile.isBuiltIn) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Opciones del motor UCI (${detectedOptions.count { it.type != "button" && it.name.lowercase() !in standardNames }})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = NeonEmerald,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = onProbeOptions,
+                            enabled = !isProbingOptions,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("probe_uci_options_btn")
+                        ) {
+                            if (isProbingOptions) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = NeonEmerald)
+                            } else {
+                                Icon(Icons.Default.Refresh, contentDescription = "Detectar opciones UCI", tint = NeonEmerald, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (detectedOptions.isEmpty()) "Detectar" else "Recargar", fontSize = 11.sp, color = NeonEmerald)
+                        }
+                    }
+
+                    if (detectedOptions.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = optionFilter,
+                            onValueChange = { optionFilter = it },
+                            placeholder = { Text("Filtrar: Tal, Petrosian, Capablanca, NNUE...", fontSize = 11.sp) },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp)) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("uci_options_filter_field")
+                        )
+
+                        extraOptions.forEach { opt ->
+                            val currentVal = customOpts[opt.name] ?: opt.defaultValue
+                            val isModified = customOpts.containsKey(opt.name) && customOpts[opt.name] != opt.defaultValue
+                            Surface(
+                                color = if (isModified) NeonAmber.copy(alpha = 0.08f) else Obsidian800,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isModified) NeonAmber.copy(alpha = 0.6f) else Obsidian700,
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                            ) {
+                                when (opt.type) {
+                                    "check" -> {
+                                        val checked = currentVal.equals("true", ignoreCase = true)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    val next = (!checked).toString()
+                                                    customOpts = customOpts.toMutableMap().apply {
+                                                        if (next.equals(opt.defaultValue, ignoreCase = true)) remove(opt.name) else put(opt.name, next)
+                                                    }
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = opt.name,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (isModified) NeonAmber else TextPrimary
+                                                )
+                                                Text(
+                                                    text = "check · defecto: ${opt.defaultValue.ifBlank { "false" }}",
+                                                    fontSize = 9.5.sp,
+                                                    color = TextMuted
+                                                )
+                                            }
+                                            Switch(
+                                                checked = checked,
+                                                onCheckedChange = { nextBool ->
+                                                    val next = nextBool.toString()
+                                                    customOpts = customOpts.toMutableMap().apply {
+                                                        if (next.equals(opt.defaultValue, ignoreCase = true)) remove(opt.name) else put(opt.name, next)
+                                                    }
+                                                },
+                                                colors = SwitchDefaults.colors(
+                                                    checkedThumbColor = Obsidian950,
+                                                    checkedTrackColor = if (isModified) NeonAmber else NeonEmerald,
+                                                    uncheckedTrackColor = Obsidian750
+                                                )
+                                            )
+                                        }
+                                    }
+                                    "combo" -> {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "${opt.name} (combo)",
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 11.sp,
+                                                color = if (isModified) NeonAmber else TextPrimary
+                                            )
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                opt.vars.forEach { v ->
+                                                    val sel = currentVal.equals(v, ignoreCase = true)
+                                                    Surface(
+                                                        color = if (sel) NeonCyan.copy(alpha = 0.25f) else Obsidian850,
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        modifier = Modifier
+                                                            .height(48.dp)
+                                                            .border(1.dp, if (sel) NeonCyan else Obsidian700, RoundedCornerShape(6.dp))
+                                                            .clickable {
+                                                                customOpts = customOpts.toMutableMap().apply {
+                                                                    if (v.equals(opt.defaultValue, ignoreCase = true)) remove(opt.name) else put(opt.name, v)
+                                                                }
+                                                            }
+                                                            .padding(horizontal = 10.dp)
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Text(v, fontFamily = JetBrainsMonoFamily, fontSize = 10.5.sp, color = if (sel) NeonCyan else TextSecondary)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    "spin" -> {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = opt.name,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontSize = 11.sp,
+                                                    color = if (isModified) NeonAmber else TextPrimary
+                                                )
+                                                Text(
+                                                    text = "spin (${opt.min ?: "?"}..${opt.max ?: "?"}) · def: ${opt.defaultValue}",
+                                                    fontSize = 9.5.sp,
+                                                    color = TextMuted
+                                                )
+                                            }
+                                            OutlinedTextField(
+                                                value = currentVal,
+                                                onValueChange = { raw ->
+                                                    if (raw.all { it.isDigit() || it == '-' }) {
+                                                        customOpts = customOpts.toMutableMap().apply {
+                                                            if (raw.isBlank() || raw == opt.defaultValue) remove(opt.name) else put(opt.name, raw)
+                                                        }
+                                                    }
+                                                },
+                                                singleLine = true,
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                modifier = Modifier.width(96.dp)
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "${opt.name} (${opt.type})",
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 11.sp,
+                                                color = if (isModified) NeonAmber else TextPrimary
+                                            )
+                                            OutlinedTextField(
+                                                value = currentVal,
+                                                onValueChange = { raw ->
+                                                    customOpts = customOpts.toMutableMap().apply {
+                                                        if (raw == opt.defaultValue) remove(opt.name) else put(opt.name, raw)
+                                                    }
+                                                },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (!isProbingOptions) {
+                        Text(
+                            text = "Pulsa 'Detectar' para cargar automáticamente todas las opciones UCI reales de este motor (ej. High/Middle/Low Tal, Capablanca, Petrosian).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                    }
+                }
+
                 // Custom UCI options
+                Spacer(Modifier.height(4.dp))
                 Text("Opciones UCI personalizadas (setoption)", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
                 customOpts.forEach { (k, v) ->
                     Row(

@@ -39,8 +39,10 @@ fun DrawScope.drawChessPiece(
     piece: Piece,
     topLeft: Offset,
     squareSize: Float,
-    neonAccent: Color
+    neonAccent: Color,
+    alpha: Float = 1f
 ) {
+    val a = alpha.coerceIn(0f, 1f)
     val s = squareSize
     val ox = topLeft.x
     val oy = topLeft.y
@@ -50,29 +52,43 @@ fun DrawScope.drawChessPiece(
     val isWhite = piece.color == PieceColor.WHITE
     val fillBrush = if (isWhite) {
         Brush.verticalGradient(
-            colors = listOf(Color(0xFFFFFFFF), Color(0xFFF1F5F9), Color(0xFFCBD5E1)),
+            colors = listOf(
+                Color(0xFFFFFFFF).copy(alpha = a),
+                Color(0xFFF1F5F9).copy(alpha = a),
+                Color(0xFFCBD5E1).copy(alpha = a)
+            ),
             startY = oy + s * 0.10f,
             endY = oy + s * 0.90f
         )
     } else {
         Brush.verticalGradient(
-            colors = listOf(Color(0xFFEF4444), Color(0xFFBE123C), Color(0xFF7F1D1D)),
+            colors = listOf(
+                Color(0xFFEF4444).copy(alpha = a),
+                Color(0xFFBE123C).copy(alpha = a),
+                Color(0xFF7F1D1D).copy(alpha = a)
+            ),
             startY = oy + s * 0.10f,
             endY = oy + s * 0.90f
         )
     }
 
-    val strokeColor = if (isWhite) Color(0xFF1E293B) else Color(0xFF450A0A)
-    val innerHighlight = if (isWhite) Color(0xFF475569).copy(alpha = 0.72f) else Color(0xFFFFD8DB).copy(alpha = 0.80f)
+    val strokeColor = (if (isWhite) Color(0xFF1E293B) else Color(0xFF450A0A)).copy(alpha = a)
+    val innerHighlight = if (isWhite) {
+        Color(0xFF475569).copy(alpha = 0.72f * a)
+    } else {
+        Color(0xFFFFD8DB).copy(alpha = 0.80f * a)
+    }
     val strokeW = (s * 0.038f).coerceAtLeast(1.5f)
     val detailW = (s * 0.026f).coerceAtLeast(1f)
 
-    // Soft drop shadow for board elevation
-    drawOval(
-        color = Color.Black.copy(alpha = if (isWhite) 0.28f else 0.36f),
-        topLeft = Offset(px(0.18f), py(0.80f)),
-        size = Size(s * 0.64f, s * 0.14f)
-    )
+    // Soft drop shadow for board elevation (skip heavy shadow on translucent ghosts)
+    if (a > 0.6f) {
+        drawOval(
+            color = Color.Black.copy(alpha = (if (isWhite) 0.28f else 0.36f) * a),
+            topLeft = Offset(px(0.18f), py(0.80f)),
+            size = Size(s * 0.64f, s * 0.14f)
+        )
+    }
 
     val strokeStyle = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
     val detailStyle = Stroke(width = detailW, cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -165,7 +181,7 @@ fun DrawScope.drawChessPiece(
             drawPath(path, color = strokeColor, style = strokeStyle)
             // Eye & mane detail
             drawCircle(
-                color = if (isWhite) Color(0xFF0F172A) else neonAccent,
+                color = (if (isWhite) Color(0xFF0F172A) else neonAccent).copy(alpha = a),
                 radius = s * 0.028f,
                 center = Offset(px(0.37f), py(0.35f))
             )

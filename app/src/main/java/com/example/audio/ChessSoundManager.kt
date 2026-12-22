@@ -40,7 +40,10 @@ enum class AmbientTrack(val id: Int, val label: String, val category: String) {
     CHIPTUNE(6, "Arcade 8-bit", "Gamer"),
     LOFI_CHILL(7, "Lo-Fi Ajedrez", "Gamer"),
     SYNTHWAVE(8, "Synthwave Neón", "Gamer"),
-    EPIC_RPG(9, "Mazmorra Épica RPG", "Gamer")
+    EPIC_RPG(9, "Mazmorra Épica RPG", "Gamer"),
+    VICTORY_PULSE(10, "Pulso de Victoria", "Motivante"),
+    CYBER_RUN(11, "Carrera Cibernética", "Motivante"),
+    CHAMPION_MARCH(12, "Marcha Campeón", "Motivante")
 }
 
 /**
@@ -118,7 +121,7 @@ class ChessSoundManager(private val context: Context) {
                 skipRequested = false
                 val track = _currentTrack.value
                 val pcm = synthesizeTrack(track)
-                val vol = (audioVolume * 0.56f).coerceIn(0.08f, 0.72f)
+                val vol = (audioVolume * 0.34f).coerceIn(0.05f, 0.50f)
                 playAmbientBufferInterruptible(pcm, vol)
                 if (!isActive || !inForeground || !ambientEnabled) break
                 if (!skipRequested) {
@@ -136,38 +139,39 @@ class ChessSoundManager(private val context: Context) {
     }
 
     fun playMove() {
-        playSfx(moveBuffer, 0.95f)
-        vibrate(14L, 50)
+        playSfx(moveBuffer, 1.0f)
+        vibrate(18L, 75)
     }
 
     fun playCapture() {
         playSfx(captureBuffer, 1.0f)
-        vibrate(28L, 110)
+        vibrate(42L, 170)
     }
 
     fun playCheck() {
         playSfx(checkBuffer, 1.0f)
-        vibrate(45L, 140)
+        vibrate(50L, 165)
     }
 
     fun playCastle() {
-        playSfx(castleBuffer, 0.95f)
-        vibrate(22L, 70)
+        playSfx(castleBuffer, 1.0f)
+        vibrate(28L, 95)
     }
 
     fun playPromotion() {
-        playSfx(promoBuffer, 0.95f)
-        vibrate(35L, 100)
+        playSfx(promoBuffer, 1.0f)
+        vibrate(40L, 130)
     }
 
     fun playGameOver() {
         playSfx(gameOverBuffer, 1.0f)
-        vibrate(80L, 160)
+        vibrate(85L, 190)
     }
 
     private fun playSfx(pcm: ShortArray, baseVol: Float) {
         if (!soundEnabled) return
-        val vol = (baseVol * audioVolume).coerceIn(0.1f, 1.0f)
+        // Boost SFX headroom so the most recent move always stands out clearly over ambient tracks
+        val vol = (baseVol * (0.35f + 0.65f * audioVolume)).coerceIn(0.25f, 1.0f)
         scope.launch {
             var track: AudioTrack? = null
             try {
@@ -196,7 +200,7 @@ class ChessSoundManager(private val context: Context) {
             val totalMs = (pcm.size * 1000L) / sampleRate
             var elapsed = 0L
             while (elapsed < totalMs && inForeground && ambientEnabled && !skipRequested) {
-                track.setVolume((audioVolume * 0.56f).coerceIn(0.08f, 0.72f))
+                track.setVolume((audioVolume * 0.34f).coerceIn(0.05f, 0.50f))
                 val step = 180L
                 delay(step)
                 elapsed += step
@@ -259,6 +263,9 @@ class ChessSoundManager(private val context: Context) {
         AmbientTrack.LOFI_CHILL -> synthLoFiLoop(9.0)
         AmbientTrack.SYNTHWAVE -> synthSynthwaveLoop(8.5)
         AmbientTrack.EPIC_RPG -> synthEpicRpgLoop(9.5)
+        AmbientTrack.VICTORY_PULSE -> synthVictoryPulseLoop(8.4)
+        AmbientTrack.CYBER_RUN -> synthCyberRunLoop(8.0)
+        AmbientTrack.CHAMPION_MARCH -> synthChampionMarchLoop(8.8)
     }
 
     private fun fadeEnvelope(i: Int, len: Int, fadeSamples: Int = sampleRate / 2): Double {
@@ -505,26 +512,138 @@ class ChessSoundManager(private val context: Context) {
         }
     }
 
-    private fun synthMove(): ShortArray {
-        val len = (sfxSampleRate * 0.085).toInt()
+    // 11. Victory Pulse (Motivating uplifting synth arpeggio + randomized bright chord progression)
+    private fun synthVictoryPulseLoop(dur: Double): ShortArray {
+        val len = (sampleRate * dur).toInt()
+        val rng = Random(System.nanoTime())
+        val progressions = arrayOf(
+            doubleArrayOf(261.63, 329.63, 392.0, 293.66), // C - E - G - D
+            doubleArrayOf(220.0, 261.63, 329.63, 392.0),  // Am - C - E - G
+            doubleArrayOf(293.66, 369.99, 440.0, 329.63)  // D - F# - A - E
+        )
+        val prog = progressions[rng.nextInt(progressions.size)]
+        val beatSec = 60.0 / 132.0
+        val stepSec = beatSec / 2.0
+        val mults = doubleArrayOf(1.0, 1.25, 1.5, 2.0, 1.5, 1.25, 1.5, 2.0)
         return ShortArray(len) { i ->
-            val t = i.toDouble() / sfxSampleRate
-            val env = exp(-t * 58.0) * (1.0 - exp(-t * 800.0))
-            val tone = sin(2 * PI * (310.0 - 180.0 * t * 8.0) * t) * 0.72 +
-                sin(2 * PI * 920.0 * t) * exp(-t * 140.0) * 0.28
-            (tone * env * 27000).toInt().coerceIn(-32767, 32767).toShort()
+            val t = i.toDouble() / sampleRate
+            val step = (t / stepSec).toInt()
+            val st = t % stepSec
+            val bt = t % beatSec
+            val root = prog[(step / 8) % prog.size]
+            val arpFreq = root * mults[step % mults.size]
+            val lead = (sawWave(arpFreq * t) * 0.24 + sin(2 * PI * arpFreq * t) * 0.34) * exp(-st * 7.5)
+            val pad = (sin(2 * PI * (root * 0.5) * t) + sin(2 * PI * (root * 0.75) * t)) * 0.16
+            val kick = sin(2 * PI * (128.0 * exp(-bt * 18.0)) * bt) * exp(-bt * 14.0) * 0.48
+            val snare = if (step % 4 == 2) rng.nextDouble(-1.0, 1.0) * exp(-st * 24.0) * 0.18 else 0.0
+            val env = fadeEnvelope(i, len)
+            (tanh((lead + pad + kick + snare) * 1.15) * env * 14200).toInt().coerceIn(-32767, 32767).toShort()
         }
     }
 
-    private fun synthCapture(): ShortArray {
-        val len = (sfxSampleRate * 0.13).toInt()
+    // 12. Cyber Run (High-energy inspiring bassline + randomized fifth lead motif)
+    private fun synthCyberRunLoop(dur: Double): ShortArray {
+        val len = (sampleRate * dur).toInt()
+        val rng = Random(System.nanoTime())
+        val baseSet = doubleArrayOf(110.0, 123.47, 130.81, 146.83)
+        val rootBase = baseSet[rng.nextInt(baseSet.size)]
+        val pattern = DoubleArray(8) { idx ->
+            val choices = doubleArrayOf(1.0, 1.189, 1.335, 1.498, 1.782, 2.0)
+            if (idx == 0) 1.0 else choices[rng.nextInt(choices.size)]
+        }
+        val stepSec = 60.0 / 146.0 / 2.0
+        return ShortArray(len) { i ->
+            val t = i.toDouble() / sampleRate
+            val step = (t / stepSec).toInt()
+            val st = t % stepSec
+            val barShift = when ((step / 16) % 4) {
+                0 -> 1.0
+                1 -> 1.189
+                2 -> 1.335
+                else -> 1.498
+            }
+            val bassF = rootBase * 0.5 * barShift
+            val leadF = rootBase * 2.0 * barShift * pattern[step % pattern.size]
+            val bass = sawWave(bassF * t) * exp(-st * 9.0) * 0.28
+            val lead = (squareWave(leadF * t) * 0.14 + sawWave(leadF * 1.003 * t) * 0.18) * exp(-st * 8.5)
+            val kick = if (step % 2 == 0) sin(2 * PI * (120.0 * exp(-st * 20.0)) * st) * exp(-st * 16.0) * 0.45 else 0.0
+            val env = fadeEnvelope(i, len)
+            (tanh((bass + lead + kick) * 1.2) * env * 13800).toInt().coerceIn(-32767, 32767).toShort()
+        }
+    }
+
+    // 13. Champion March (Heroic energetic fanfare chimes + driving timpani rhythm)
+    private fun synthChampionMarchLoop(dur: Double): ShortArray {
+        val len = (sampleRate * dur).toInt()
+        val rng = Random(System.nanoTime())
+        val fanfare = doubleArrayOf(261.63, 329.63, 392.0, 523.25, 440.0, 392.0, 349.23, 392.0, 523.25, 587.33, 659.25, 523.25)
+        val transpose = if (rng.nextBoolean()) 1.0 else 1.12246 // C major or D major
+        val beatSec = 60.0 / 124.0
+        val stepLen = (sampleRate * beatSec * 0.75).toInt()
+        return ShortArray(len) { i ->
+            val t = i.toDouble() / sampleRate
+            val idx = i / stepLen
+            val lt = (i % stepLen).toDouble() / sampleRate
+            val f = fanfare[idx % fanfare.size] * transpose
+            val brass = (sawWave(f * t) * 0.16 + sin(2 * PI * f * t) * 0.28 + sin(2 * PI * f * 1.5 * t) * 0.14) *
+                (1.0 - exp(-lt * 22.0)) * exp(-lt * 3.8)
+            val bt = t % beatSec
+            val timp = if ((t / beatSec).toInt() % 2 == 0) {
+                sin(2 * PI * (82.0 * exp(-bt * 6.0)) * bt) * exp(-bt * 5.0) * 0.42
+            } else {
+                sin(2 * PI * (110.0 * exp(-bt * 8.0)) * bt) * exp(-bt * 7.5) * 0.24
+            }
+            val cymbal = if ((t / beatSec).toInt() % 4 == 0) {
+                rng.nextDouble(-1.0, 1.0) * exp(-bt * 26.0) * 0.12
+            } else 0.0
+            val env = fadeEnvelope(i, len)
+            (tanh((brass + timp + cymbal) * 1.15) * env * 14400).toInt().coerceIn(-32767, 32767).toShort()
+        }
+    }
+
+    // Brief (~78ms), punchy, LOUD move sound so every recent move pops audibly above soundtracks
+    private fun synthMove(): ShortArray {
+        val len = (sfxSampleRate * 0.078).toInt()
         return ShortArray(len) { i ->
             val t = i.toDouble() / sfxSampleRate
-            val env = exp(-t * 36.0) * (1.0 - exp(-t * 1100.0))
-            val thud = sin(2 * PI * (190.0 * exp(-t * 12.0)) * t) * 0.7
-            val snap = sin(2 * PI * 680.0 * t) * exp(-t * 95.0) * 0.35
-            val click = sin(2 * PI * 1450.0 * t) * exp(-t * 190.0) * 0.2
-            ((thud + snap + click) * env * 30000).toInt().coerceIn(-32767, 32767).toShort()
+            val env = exp(-t * 48.0) * (1.0 - exp(-t * 2400.0))
+            val punch = sin(2 * PI * (420.0 - 260.0 * t * 9.0) * t) * 0.92
+            val snap = sin(2 * PI * 1240.0 * t) * exp(-t * 95.0) * 0.56
+            val click = sin(2 * PI * 2450.0 * t) * exp(-t * 190.0) * 0.34
+            val raw = tanh((punch + snap + click) * 1.95)
+            (raw * env * 32600).toInt().coerceIn(-32767, 32767).toShort()
+        }
+    }
+
+    // Dramatically distinct capture sound: sharp metallic sword-clash + crystalline crack + deep impact
+    private fun synthCapture(): ShortArray {
+        val len = (sfxSampleRate * 0.24).toInt()
+        val rng = Random(42)
+        var prevNoise = 0.0
+        return ShortArray(len) { i ->
+            val t = i.toDouble() / sfxSampleRate
+            // 1. Heavy sub-bass impact thump
+            val impactEnv = exp(-t * 24.0) * (1.0 - exp(-t * 2000.0))
+            val sub = sin(2 * PI * (155.0 * exp(-t * 16.0) + 48.0) * t) * impactEnv * 0.78
+            // 2. Crisp high-passed shatter/crack transient
+            val white = rng.nextDouble(-1.0, 1.0)
+            val hpNoise = white - prevNoise
+            prevNoise = white * 0.65
+            val crack = hpNoise * exp(-t * 55.0) * 0.58
+            // 3. Bright metallic ring / blade clash (dual inharmonic partials sweeping slightly)
+            val metalEnv = exp(-t * 16.5) * (1.0 - exp(-t * 1800.0))
+            val clash = (
+                sin(2 * PI * (1620.0 - 190.0 * t) * t) * 0.42 +
+                sin(2 * PI * (2435.0 - 310.0 * t) * t) * 0.32 +
+                sin(2 * PI * (3180.0 - 420.0 * t) * t) * 0.20
+            ) * metalEnv
+            // 4. Secondary echo snap 45ms later ("toma!")
+            val echo = if (t > 0.045) {
+                val et = t - 0.045
+                sin(2 * PI * 980.0 * et) * exp(-et * 40.0) * 0.25
+            } else 0.0
+            val mixed = tanh((sub + crack + clash + echo) * 1.55)
+            (mixed * 32400).toInt().coerceIn(-32767, 32767).toShort()
         }
     }
 

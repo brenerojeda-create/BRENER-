@@ -90,6 +90,70 @@ data class UciConsoleEntry(
     val timestampMs: Long = System.currentTimeMillis()
 )
 
+data class UciOptionDef(
+    val name: String,
+    val type: String, // check, spin, combo, string, button
+    val defaultValue: String = "",
+    val min: Int? = null,
+    val max: Int? = null,
+    val vars: List<String> = emptyList()
+)
+
+fun parseUciOptionLine(line: String): UciOptionDef? {
+    if (!line.startsWith("option name ")) return null
+    val typeMarkerIdx = line.indexOf(" type ")
+    if (typeMarkerIdx <= 12) return null
+    val name = line.substring(12, typeMarkerIdx).trim()
+    if (name.isEmpty()) return null
+    val rest = line.substring(typeMarkerIdx + 6).trim()
+    val tokens = rest.split(Regex("\\s+"))
+    val type = tokens.firstOrNull()?.lowercase() ?: return null
+
+    var defaultVal = ""
+    var minVal: Int? = null
+    var maxVal: Int? = null
+    val vars = mutableListOf<String>()
+
+    val keywords = setOf("default", "min", "max", "var")
+    var i = 1
+    while (i < tokens.size) {
+        when (tokens[i].lowercase()) {
+            "default" -> {
+                val buf = mutableListOf<String>()
+                i++
+                while (i < tokens.size && tokens[i].lowercase() !in keywords) {
+                    buf.add(tokens[i])
+                    i++
+                }
+                defaultVal = buf.joinToString(" ").let { if (it == "<empty>") "" else it }
+                continue
+            }
+            "min" -> minVal = tokens.getOrNull(i + 1)?.toIntOrNull()
+            "max" -> maxVal = tokens.getOrNull(i + 1)?.toIntOrNull()
+            "var" -> {
+                val buf = mutableListOf<String>()
+                i++
+                while (i < tokens.size && tokens[i].lowercase() !in keywords) {
+                    buf.add(tokens[i])
+                    i++
+                }
+                val v = buf.joinToString(" ")
+                if (v.isNotEmpty()) vars.add(v)
+                continue
+            }
+        }
+        i++
+    }
+    return UciOptionDef(
+        name = name,
+        type = type,
+        defaultValue = defaultVal,
+        min = minVal,
+        max = maxVal,
+        vars = vars
+    )
+}
+
 interface ChessEngineSession {
     val profile: EngineProfile
     suspend fun initialize(onLog: (ConsoleDirection, String) -> Unit): Boolean

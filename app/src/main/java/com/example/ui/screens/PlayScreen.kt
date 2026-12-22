@@ -246,6 +246,7 @@ fun PlayScreen(
             )
 
             // Interactive Neon Chessboard (full width, un-shrunk for tablets)
+            val playGhostMs = if (state.lastMoveByEngine || settings.playerMoveTimeSec in 1..5) 1000L else 2000L
             NeonChessBoard(
                 snapshot = state.game.snapshot,
                 selectedSquare = state.game.selectedSquare,
@@ -257,6 +258,8 @@ fun PlayScreen(
                 showLegalDots = settings.showLegalDots,
                 showCracks = settings.showCracks,
                 arrows = arrows,
+                captureGhost = state.game.lastCaptureGhost,
+                captureGhostDurationMs = playGhostMs,
                 onSquareTapped = onSquareTapped,
                 onMoveDrag = onMoveDrag,
                 modifier = Modifier.fillMaxWidth()
@@ -311,11 +314,27 @@ fun PlayScreen(
                 )
                 ActionPillButton(
                     icon = Icons.Default.BookmarkAdd,
-                    label = "PGN",
+                    label = "Guardar",
                     color = NeonAmber,
                     onClick = onSavePgn,
                     modifier = Modifier.weight(1f).testTag("play_save_pgn_btn")
                 )
+            }
+
+            if (isGameEnded && state.game.moves.isNotEmpty()) {
+                Button(
+                    onClick = onSavePgn,
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonAmber, contentColor = Obsidian950),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("play_end_save_pgn_btn")
+                ) {
+                    Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Guardar partida en historial PGN", fontWeight = FontWeight.Bold)
+                }
             }
 
             if (showNewGamePicker) {

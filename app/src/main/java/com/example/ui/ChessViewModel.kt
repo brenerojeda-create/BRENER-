@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.NeonChessApp
 import com.example.audio.AmbientTrack
 import com.example.chess.BoardSnapshot
+import com.example.chess.CaptureGhost
 import com.example.chess.ChessBoard
 import com.example.chess.ChessMove
 import com.example.chess.GameStatus
@@ -16,11 +17,14 @@ import com.example.chess.ParsedPgnGame
 import com.example.chess.PgnParser
 import com.example.chess.PieceColor
 import com.example.chess.PieceType
+import com.example.chess.squareIndex
+import com.example.data.ActiveSessionRecovery
 import com.example.data.LargePgnDatabaseInfo
 import com.example.data.LargePgnRepository
 import com.example.data.LargePgnSummary
 import com.example.data.MatchRecordEntity
 import com.example.data.PieceMaterialFilter
+import com.example.data.RecoverySnapshot
 import com.example.data.SavedPgnEntity
 import com.example.data.UserSettings
 import kotlin.random.Random
@@ -33,6 +37,7 @@ import com.example.engine.EngineProfile
 import com.example.engine.EngineStatus
 import com.example.engine.ExternalUciEngine
 import com.example.engine.UciConsoleEntry
+import com.example.engine.UciOptionDef
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -66,7 +71,8 @@ data class GameSessionState(
     val legalMovesForSelected: List<ChessMove> = emptyList(),
     val flipped: Boolean = false,
     val pendingPromotion: PendingPromotion? = null,
-    val title: String = "Partida libre"
+    val title: String = "Partida libre",
+    val lastCaptureGhost: CaptureGhost? = null
 )
 
 data class PlayModeUiState(
@@ -77,7 +83,8 @@ data class PlayModeUiState(
     val hintArrowUci: String? = null,
     val resignResult: String? = null,
     val playerRemainingSec: Int = 20,
-    val timeoutResult: String? = null
+    val timeoutResult: String? = null,
+    val lastMoveByEngine: Boolean = false
 )
 
 data class ArenaModeUiState(
@@ -101,7 +108,9 @@ data class AnalysisModeUiState(
     val sweepProgress: Float = 0f,
     val infiniteMode: Boolean = false,
     val lines: List<EngineInfoLine> = emptyList(),
-    val selectedEngineSlot: Int = 1
+    val selectedEngineSlot: Int = 1,
+    val mainLineMoves: List<MoveRecord> = emptyList(),
+    val branchFromPly: Int? = null
 )
 
 class ChessViewModel(application: Application) : AndroidViewModel(application) {
@@ -110,6 +119,9 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     private val preferences = app.preferences
     private val sound = app.soundManager
     private val largePgnRepo = LargePgnRepository(application)
+    private val recovery = ActiveSessionRecovery(application)
+    private val captureGhostSeq = AtomicLong(1L)
+    private var autosaveJob: Job? = null
 
     private val _largeDatabases = MutableStateFlow<List<LargePgnDatabaseInfo>>(emptyList())
     val largeDatabases: StateFlow<List<LargePgnDatabaseInfo>> = _largeDatabases.asStateFlow()
@@ -193,6 +205,10 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     val analysisState: StateFlow<AnalysisModeUiState> = _analysisState.asStateFlow()
 
     private val sessionCache = mutableMapOf<String, ChessEngineSession>()
+    private val _engineOptionDefs = MutableStateFlow<Map<String, List<UciOptionDef>>>(emptyMap())
+    val engineOptionDefs: StateFlow<Map<String, List<UciOptionDef>>> = _engineOptionDefs.asStateFlow()
+    private val _isProbingOptions = MutableStateFlow(false)
+    val isProbingOptions: StateFlow<Boolean> = _isProbingOptions.asStateFlow()
     private var playEngineJob: Job? = null
     private var playHintJob: Job? = null
     private var playerTimerJob: Job? = null
@@ -203,6 +219,8 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     val currentAmbientTrack: StateFlow<AmbientTrack> = sound.currentTrack
 
     init {
+        restoreActiveSessionIfAny()
+        startAutosaveLoop()
         viewModelScope.launch {
             val dbs = withContext(Dispatchers.IO) { largePgnRepo.listDatabases() }
             _largeDatabases.value = dbs
@@ -279,6 +297,9 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             ExternalUciEngine(profile)
         }
         val ok = session.initialize { dir, msg -> logConsole(profile.name, dir, msg) }
+        if (ok && session is ExternalUciEngine && session.discoveredOptionDefs.isNotEmpty()) {
+            _engineOptionDefs.update { it + (profile.id to session.discoveredOptionDefs.toList()) }
+        }
         if (!ok && !profile.isBuiltIn) {
             val fallback = profile.copy(status = EngineStatus.ERROR)
             repository.saveEngine(fallback)
@@ -321,7 +342,12 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     fun setHapticsEnabled(v: Boolean) = viewModelScope.launch { preferences.setHapticsEnabled(v) }
     fun setAppInForeground(active: Boolean) {
         sound.setForeground(active)
-        if (!active) cancelPlayerTimer() else if (_activeTab.value == AppTab.PLAY) maybeResumePlayerTimer()
+        if (!active) {
+            cancelPlayerTimer()
+            saveActiveSessionNow(force = true)
+        } else if (_activeTab.value == AppTab.PLAY) {
+            maybeResumePlayerTimer()
+        }
     }
     fun setPlayMoveTimeSec(sec: Int) = viewModelScope.launch { preferences.setPlayMoveTimeSec(sec) }
     fun setPlayerMoveTimeSec(sec: Int) {
@@ -405,6 +431,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             ) {
                 val winner = if (finalSt.playerColor == PieceColor.WHITE) "Rojas (Motor)" else "Claras (Motor)"
                 sound.playGameOver()
+                recovery.clear()
                 _playState.update {
                     it.copy(timeoutResult = "Tiempo agotado · Ganan $winner")
                 }
@@ -416,6 +443,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         playEngineJob?.cancel()
         playHintJob?.cancel()
         cancelPlayerTimer()
+        if (startFen == ChessBoard.STARTING_FEN) recovery.clear()
         val board = ChessBoard()
         if (!board.loadFen(startFen)) board.reset()
 
@@ -452,6 +480,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         cancelPlayerTimer()
         val winner = if (_playState.value.playerColor == PieceColor.WHITE) "Rojas (Motor)" else "Claras (Motor)"
         sound.playGameOver()
+        recovery.clear()
         _playState.update {
             it.copy(
                 isEngineThinking = false,
@@ -561,6 +590,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         val board = rebuildBoard(current.game.initialFen, activeMoves)
         val san = board.toSan(move)
         val uci = move.toUci()
+        val ghost = captureGhostFor(board, move)
         board.makeMove(move)
         val snap = board.snapshot(move)
         playSoundForMove(move, snap.status)
@@ -580,16 +610,23 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                     moves = nextMoves,
                     currentPly = nextMoves.size,
                     selectedSquare = null,
-                    legalMovesForSelected = emptyList()
+                    legalMovesForSelected = emptyList(),
+                    lastCaptureGhost = ghost
                 ),
-                hintArrowUci = null
+                hintArrowUci = null,
+                lastMoveByEngine = false
             )
         }
 
-        if (!snap.status.isOver && snap.sideToMove != current.playerColor) {
+        if (snap.status.isOver) {
+            recovery.clear()
+            cancelPlayerTimer()
+        } else if (snap.sideToMove != current.playerColor) {
+            saveActiveSessionNow()
             cancelPlayerTimer()
             triggerPlayEngineMove()
         } else {
+            saveActiveSessionNow()
             cancelPlayerTimer()
         }
     }
@@ -649,6 +686,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             val move = bestUci?.let { board.moveFromUci(it) } ?: board.generateLegalMoves(false).firstOrNull()
             if (move != null && !_playState.value.game.snapshot.status.isOver) {
                 val san = board.toSan(move)
+                val ghost = captureGhostFor(board, move)
                 board.makeMove(move)
                 val snap = board.snapshot(move)
                 val info = result.lines.firstOrNull()
@@ -667,14 +705,19 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                         game = it.game.copy(
                             snapshot = snap,
                             moves = nextMoves,
-                            currentPly = nextMoves.size
+                            currentPly = nextMoves.size,
+                            lastCaptureGhost = ghost
                         ),
                         engineInfo = info ?: it.engineInfo,
-                        isEngineThinking = false
+                        isEngineThinking = false,
+                        lastMoveByEngine = true
                     )
                 }
                 if (!snap.status.isOver) {
+                    saveActiveSessionNow()
                     resetAndStartPlayerTimer()
+                } else {
+                    recovery.clear()
                 }
             } else {
                 _playState.update { it.copy(isEngineThinking = false) }
@@ -754,7 +797,9 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                     snapshot = board.snapshot(),
                     title = "Análisis FEN"
                 ),
-                lines = emptyList()
+                lines = emptyList(),
+                mainLineMoves = emptyList(),
+                branchFromPly = null
             )
         }
         _bannerMessage.value = "FEN cargado en Análisis."
@@ -779,7 +824,12 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         stopAnalysis()
         val session = buildGameSessionFromPgn(parsed)
         _analysisState.update {
-            it.copy(game = session, lines = emptyList())
+            it.copy(
+                game = session,
+                lines = emptyList(),
+                mainLineMoves = session.moves,
+                branchFromPly = null
+            )
         }
         _activeTab.value = AppTab.ANALYSIS
         _bannerMessage.value = "Duelo cargado en Análisis (${parsed.sanMoves.size} medias jugadas)."
@@ -867,6 +917,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                     break
                 }
                 val san = b.toSan(move)
+                val ghost = captureGhostFor(b, move)
                 b.makeMove(move)
                 val snap = b.snapshot(move)
                 val info = result.lines.firstOrNull()
@@ -886,7 +937,8 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                         game = st.game.copy(
                             snapshot = snap,
                             moves = nextMoves,
-                            currentPly = nextMoves.size
+                            currentPly = nextMoves.size,
+                            lastCaptureGhost = ghost
                         ),
                         whiteInfo = if (isWhiteTurn) info ?: st.whiteInfo else st.whiteInfo,
                         blackInfo = if (!isWhiteTurn) info ?: st.blackInfo else st.blackInfo,
@@ -896,6 +948,8 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 if (snap.status.isOver) {
                     finalizeArenaGame(whiteProfile.name, blackProfile.name)
                     break
+                } else {
+                    saveActiveSessionNow()
                 }
                 delay(180L)
             }
@@ -931,6 +985,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             val move = result.bestMoveUci?.let { b.moveFromUci(it) } ?: b.generateLegalMoves(false).firstOrNull()
             if (move != null) {
                 val san = b.toSan(move)
+                val ghost = captureGhostFor(b, move)
                 b.makeMove(move)
                 val snap = b.snapshot(move)
                 playSoundForMove(move, snap.status)
@@ -938,11 +993,12 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 _arenaState.update { st ->
                     val next = st.game.moves + rec
                     st.copy(
-                        game = st.game.copy(snapshot = snap, moves = next, currentPly = next.size),
+                        game = st.game.copy(snapshot = snap, moves = next, currentPly = next.size, lastCaptureGhost = ghost),
                         thinkingColor = null,
                         statusBanner = "Jugada: $san"
                     )
                 }
+                saveActiveSessionNow()
             } else {
                 _arenaState.update { it.copy(thinkingColor = null) }
             }
@@ -966,6 +1022,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resetArenaBoard() {
         stopArenaMatch()
+        recovery.clear()
         _arenaState.update {
             it.copy(
                 game = GameSessionState(title = "Duelo UCI"),
@@ -999,6 +1056,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         }
         val pgn = buildPgnForSession("Duelo UCI (${settings.value.arenaMoveTimeSec}s)", whiteName, blackName, st.game, resultStr)
         repository.recordMatch(whiteName, blackName, resultStr, st.game.moves.size, settings.value.arenaMoveTimeSec, pgn)
+        recovery.clear()
         _arenaState.update {
             it.copy(
                 isRunning = false,
@@ -1109,13 +1167,53 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         val wasAnalyzing = _analysisState.value.isAnalyzing
         stopAnalysis()
         val st = _analysisState.value
-        val baseMoves = st.game.moves.take(st.game.currentPly)
+        val curPly = st.game.currentPly
+        val existingNext = st.game.moves.getOrNull(curPly)
+
+        // If user plays the same move as the existing line, just step forward without losing later moves
+        if (existingNext != null && existingNext.uci == move.toUci()) {
+            val board = rebuildBoard(st.game.initialFen, st.game.moves.take(curPly))
+            val ghost = captureGhostFor(board, move)
+            board.makeMove(move)
+            val snap = board.snapshot(move)
+            playSoundForMove(move, snap.status)
+            _analysisState.update {
+                it.copy(
+                    game = it.game.copy(
+                        snapshot = snap,
+                        currentPly = curPly + 1,
+                        selectedSquare = null,
+                        legalMovesForSelected = emptyList(),
+                        lastCaptureGhost = ghost
+                    ),
+                    lines = emptyList()
+                )
+            }
+            if (wasAnalyzing) startAnalysis()
+            return
+        }
+
+        val baseMoves = st.game.moves.take(curPly)
         val board = rebuildBoard(st.game.initialFen, baseMoves)
         val san = board.toSan(move)
+        val ghost = captureGhostFor(board, move)
         board.makeMove(move)
         val snap = board.snapshot(move)
         playSoundForMove(move, snap.status)
+
+        val isDiverging = curPly < st.game.moves.size
+        val preservedMainLine = when {
+            isDiverging && st.branchFromPly == null -> st.game.moves
+            st.branchFromPly != null -> st.mainLineMoves
+            else -> baseMoves + MoveRecord(move, san, move.toUci(), snap.fen)
+        }
+        val nextBranchFrom = when {
+            isDiverging && st.branchFromPly == null -> curPly
+            st.branchFromPly != null -> st.branchFromPly
+            else -> null
+        }
         val nextMoves = baseMoves + MoveRecord(move, san, move.toUci(), snap.fen)
+
         _analysisState.update {
             it.copy(
                 game = it.game.copy(
@@ -1123,12 +1221,67 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                     moves = nextMoves,
                     currentPly = nextMoves.size,
                     selectedSquare = null,
-                    legalMovesForSelected = emptyList()
+                    legalMovesForSelected = emptyList(),
+                    lastCaptureGhost = ghost
                 ),
-                lines = emptyList()
+                lines = emptyList(),
+                mainLineMoves = preservedMainLine,
+                branchFromPly = nextBranchFrom
             )
         }
+        if (isDiverging && st.branchFromPly == null) {
+            _bannerMessage.value = "Variante iniciada · Línea principal guardada (${preservedMainLine.size} m. jug.)."
+        }
+        saveActiveSessionNow()
         if (wasAnalyzing) startAnalysis()
+    }
+
+    fun returnToMainLine() {
+        val st = _analysisState.value
+        val main = st.mainLineMoves
+        if (main.isEmpty() || st.branchFromPly == null) return
+        val wasAnalyzing = st.isAnalyzing
+        stopAnalysis()
+        val targetPly = st.branchFromPly.coerceIn(0, main.size)
+        val board = rebuildBoard(st.game.initialFen, main.take(targetPly))
+        _analysisState.update {
+            it.copy(
+                game = it.game.copy(
+                    moves = main,
+                    currentPly = targetPly,
+                    snapshot = board.snapshot(main.getOrNull(targetPly - 1)?.move),
+                    selectedSquare = null,
+                    legalMovesForSelected = emptyList(),
+                    lastCaptureGhost = null
+                ),
+                lines = emptyList(),
+                branchFromPly = null
+            )
+        }
+        _bannerMessage.value = "Volviste a la línea principal (${main.size} m. jug.)."
+        if (wasAnalyzing) startAnalysis()
+    }
+
+    fun saveCurrentAnalysisToPgn() = viewModelScope.launch {
+        val st = _analysisState.value
+        if (st.game.moves.isEmpty() && st.game.initialFen == ChessBoard.STARTING_FEN) {
+            _bannerMessage.value = "Mueve al menos una jugada o carga un FEN para guardar el análisis."
+            return@launch
+        }
+        val engineName = (if (st.selectedEngineSlot == 1) primaryEngine() else secondaryEngine())?.name ?: "Motor UCI"
+        val label = if (st.branchFromPly != null) "Análisis Variante ($engineName)" else "Análisis UCI ($engineName)"
+        val pgn = buildPgnForSession(
+            event = label,
+            white = st.game.title.ifBlank { "Análisis" },
+            black = engineName,
+            game = st.game
+        )
+        PgnParser.parseSingle(pgn)?.let {
+            repository.savePgnGame(it)
+            _bannerMessage.value = "Análisis guardado en tu biblioteca PGN."
+        } ?: run {
+            _bannerMessage.value = "No se pudo guardar el análisis."
+        }
     }
 
     fun selectAnalysisPly(ply: Int) {
@@ -1464,7 +1617,12 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             AppTab.ANALYSIS -> {
                 stopAnalysis()
                 _analysisState.update {
-                    it.copy(game = session, lines = emptyList())
+                    it.copy(
+                        game = session,
+                        lines = emptyList(),
+                        mainLineMoves = session.moves,
+                        branchFromPly = null
+                    )
                 }
             }
             else -> Unit
@@ -1551,6 +1709,29 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun probeEngineOptions(profile: EngineProfile) {
+        if (profile.isBuiltIn) return
+        val active = sessionCache[profile.id] as? ExternalUciEngine
+        if (active != null && active.discoveredOptionDefs.isNotEmpty()) {
+            _engineOptionDefs.update { it + (profile.id to active.discoveredOptionDefs.toList()) }
+            return
+        }
+        if (_isProbingOptions.value) return
+        viewModelScope.launch {
+            _isProbingOptions.value = true
+            try {
+                val defs = ExternalUciEngine.probeOptions(profile) { d, m -> logConsole(profile.name, d, m) }
+                if (defs.isNotEmpty()) {
+                    _engineOptionDefs.update { it + (profile.id to defs) }
+                } else {
+                    _bannerMessage.value = "No se detectaron opciones UCI extra para ${profile.name}."
+                }
+            } finally {
+                _isProbingOptions.value = false
+            }
+        }
+    }
+
     fun updateEngineConfig(updated: EngineProfile) {
         viewModelScope.launch {
             repository.saveEngine(updated)
@@ -1617,8 +1798,228 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    // region Capture Ghost & Autosave Recovery ("papelera momentánea")
+    private fun captureGhostFor(boardBefore: ChessBoard, move: ChessMove): CaptureGhost? {
+        if (!move.isCapture && !move.isEnPassant) return null
+        val capturedSq = if (move.isEnPassant) {
+            squareIndex(move.toFile, move.fromRank)
+        } else {
+            move.to
+        }
+        val capturedPiece = boardBefore.pieceAt(capturedSq) ?: return null
+        return CaptureGhost(
+            piece = capturedPiece,
+            square = capturedSq,
+            id = captureGhostSeq.getAndIncrement()
+        )
+    }
+
+    private fun startAutosaveLoop() {
+        autosaveJob?.cancel()
+        autosaveJob = viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                delay(10_000L)
+                saveActiveSessionNow(force = false)
+            }
+        }
+    }
+
+    private fun saveActiveSessionNow(force: Boolean = false) {
+        val snap = buildRecoverySnapshot()
+        if (snap == null) {
+            // Do not wipe a fresh restore before user interacts, only wipe when no active unfinished game exists
+            return
+        }
+        recovery.save(snap, force = force)
+    }
+
+    private fun buildRecoverySnapshot(): RecoverySnapshot? {
+        val play = _playState.value
+        val arena = _arenaState.value
+        val analysis = _analysisState.value
+        val playActive = !play.game.snapshot.status.isOver && play.resignResult == null && play.timeoutResult == null &&
+            (play.game.moves.isNotEmpty() || play.game.initialFen != ChessBoard.STARTING_FEN)
+        val arenaActive = !arena.game.snapshot.status.isOver &&
+            (arena.game.moves.isNotEmpty() || arena.game.initialFen != ChessBoard.STARTING_FEN)
+        val analysisActive = analysis.game.moves.isNotEmpty() || analysis.game.initialFen != ChessBoard.STARTING_FEN
+
+        return when (_activeTab.value) {
+            AppTab.ARENA -> when {
+                arenaActive -> RecoverySnapshot(
+                    mode = "ARENA",
+                    initialFen = arena.game.initialFen,
+                    uciMoves = arena.game.moves.map { it.uci },
+                    currentPly = arena.game.currentPly,
+                    title = arena.game.title,
+                    playerColor = "WHITE",
+                    flipped = arena.game.flipped
+                )
+                playActive -> RecoverySnapshot(
+                    mode = "PLAY",
+                    initialFen = play.game.initialFen,
+                    uciMoves = play.game.moves.map { it.uci },
+                    currentPly = play.game.currentPly,
+                    title = play.game.title,
+                    playerColor = play.playerColor.name,
+                    flipped = play.game.flipped
+                )
+                else -> null
+            }
+            AppTab.PLAY -> when {
+                playActive -> RecoverySnapshot(
+                    mode = "PLAY",
+                    initialFen = play.game.initialFen,
+                    uciMoves = play.game.moves.map { it.uci },
+                    currentPly = play.game.currentPly,
+                    title = play.game.title,
+                    playerColor = play.playerColor.name,
+                    flipped = play.game.flipped
+                )
+                arenaActive -> RecoverySnapshot(
+                    mode = "ARENA",
+                    initialFen = arena.game.initialFen,
+                    uciMoves = arena.game.moves.map { it.uci },
+                    currentPly = arena.game.currentPly,
+                    title = arena.game.title,
+                    playerColor = "WHITE",
+                    flipped = arena.game.flipped
+                )
+                else -> null
+            }
+            AppTab.ANALYSIS -> when {
+                analysisActive -> RecoverySnapshot(
+                    mode = "ANALYSIS",
+                    initialFen = analysis.game.initialFen,
+                    uciMoves = analysis.game.moves.map { it.uci },
+                    currentPly = analysis.game.currentPly,
+                    title = analysis.game.title,
+                    playerColor = "WHITE",
+                    flipped = analysis.game.flipped,
+                    mainLineUci = analysis.mainLineMoves.map { it.uci },
+                    branchFromPly = analysis.branchFromPly
+                )
+                arenaActive -> RecoverySnapshot(
+                    mode = "ARENA",
+                    initialFen = arena.game.initialFen,
+                    uciMoves = arena.game.moves.map { it.uci },
+                    currentPly = arena.game.currentPly,
+                    title = arena.game.title,
+                    playerColor = "WHITE",
+                    flipped = arena.game.flipped
+                )
+                playActive -> RecoverySnapshot(
+                    mode = "PLAY",
+                    initialFen = play.game.initialFen,
+                    uciMoves = play.game.moves.map { it.uci },
+                    currentPly = play.game.currentPly,
+                    title = play.game.title,
+                    playerColor = play.playerColor.name,
+                    flipped = play.game.flipped
+                )
+                else -> null
+            }
+            else -> when {
+                arenaActive -> RecoverySnapshot(
+                    mode = "ARENA",
+                    initialFen = arena.game.initialFen,
+                    uciMoves = arena.game.moves.map { it.uci },
+                    currentPly = arena.game.currentPly,
+                    title = arena.game.title,
+                    playerColor = "WHITE",
+                    flipped = arena.game.flipped
+                )
+                playActive -> RecoverySnapshot(
+                    mode = "PLAY",
+                    initialFen = play.game.initialFen,
+                    uciMoves = play.game.moves.map { it.uci },
+                    currentPly = play.game.currentPly,
+                    title = play.game.title,
+                    playerColor = play.playerColor.name,
+                    flipped = play.game.flipped
+                )
+                else -> null
+            }
+        }
+    }
+
+    private fun restoreActiveSessionIfAny() {
+        val saved = recovery.load() ?: return
+        val session = rebuildSessionFromUci(saved.initialFen, saved.uciMoves, saved.currentPly, saved.title, saved.flipped)
+        if (session.moves.isEmpty() && session.initialFen == ChessBoard.STARTING_FEN) {
+            recovery.clear()
+            return
+        }
+        when (saved.mode) {
+            "ARENA" -> {
+                _arenaState.value = ArenaModeUiState(
+                    game = session,
+                    isRunning = false,
+                    isPaused = session.moves.isNotEmpty(),
+                    statusBanner = "Partida recuperada (${session.moves.size} m. jug.) · Pulsa Reanudar"
+                )
+                _activeTab.value = AppTab.ARENA
+                _bannerMessage.value = "Duelo recuperado automáticamente (${session.moves.size} m. jug.). Pulsa Reanudar."
+            }
+            "PLAY" -> {
+                val pColor = if (saved.playerColor == "BLACK") PieceColor.BLACK else PieceColor.WHITE
+                _playState.value = PlayModeUiState(
+                    game = session,
+                    playerColor = pColor,
+                    playerRemainingSec = settings.value.playerMoveTimeSec
+                )
+                _activeTab.value = AppTab.PLAY
+                _bannerMessage.value = "Partida recuperada automáticamente (${session.moves.size} m. jug.)."
+            }
+            "ANALYSIS" -> {
+                val mainMoves = if (saved.mainLineUci.isNotEmpty()) {
+                    rebuildSessionFromUci(saved.initialFen, saved.mainLineUci, saved.mainLineUci.size, saved.title, saved.flipped).moves
+                } else {
+                    session.moves
+                }
+                _analysisState.value = AnalysisModeUiState(
+                    game = session,
+                    mainLineMoves = mainMoves,
+                    branchFromPly = saved.branchFromPly?.takeIf { it <= mainMoves.size }
+                )
+                _activeTab.value = AppTab.ANALYSIS
+                _bannerMessage.value = "Análisis recuperado automáticamente (${session.moves.size} m. jug.)."
+            }
+        }
+    }
+
+    private fun rebuildSessionFromUci(
+        initialFen: String,
+        uciMoves: List<String>,
+        targetPly: Int,
+        title: String,
+        flipped: Boolean
+    ): GameSessionState {
+        val board = ChessBoard()
+        if (!board.loadFen(initialFen)) board.reset()
+        val normFen = board.toFen()
+        val records = mutableListOf<MoveRecord>()
+        for (uci in uciMoves) {
+            val mv = board.moveFromUci(uci) ?: break
+            val san = board.toSan(mv)
+            board.makeMove(mv)
+            records.add(MoveRecord(mv, san, mv.toUci(), board.toFen()))
+        }
+        val safePly = targetPly.coerceIn(0, records.size)
+        val snapBoard = rebuildBoard(normFen, records.take(safePly))
+        return GameSessionState(
+            initialFen = normFen,
+            snapshot = snapBoard.snapshot(records.getOrNull(safePly - 1)?.move),
+            moves = records,
+            currentPly = safePly,
+            flipped = flipped,
+            title = title
+        )
+    }
+
     override fun onCleared() {
         super.onCleared()
+        saveActiveSessionNow(force = true)
+        autosaveJob?.cancel()
         cancelPlayerTimer()
         sound.setForeground(false)
         sessionCache.values.forEach { it.shutdown() }

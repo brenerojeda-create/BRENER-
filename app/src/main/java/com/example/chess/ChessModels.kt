@@ -149,6 +149,12 @@ data class BoardSnapshot(
     override fun hashCode(): Int = fen.hashCode() * 31 + (lastMove?.hashCode() ?: 0)
 }
 
+data class CaptureGhost(
+    val piece: Piece,
+    val square: Int,
+    val id: Long
+)
+
 fun squareIndex(file: Int, rank: Int): Int = (rank shl 3) or file
 fun squareFile(sq: Int): Int = sq and 7
 fun squareRank(sq: Int): Int = sq ushr 3

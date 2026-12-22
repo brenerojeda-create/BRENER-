@@ -149,6 +149,8 @@ fun NeonChessRoot(
     val isSearchingLargePgn by vm.isSearchingLargePgn.collectAsStateWithLifecycle()
     val pieceFilter by vm.pieceFilter.collectAsStateWithLifecycle()
     val activeFilterSummary = remember(pieceFilter) { pieceFilter.shortSummary() }
+    val engineOptionDefs by vm.engineOptionDefs.collectAsStateWithLifecycle()
+    val isProbingOptions by vm.isProbingOptions.collectAsStateWithLifecycle()
 
     var showAppearanceDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -379,6 +381,8 @@ fun NeonChessRoot(
                         onSelectPly = vm::selectAnalysisPly,
                         onFlip = vm::flipAnalysisBoard,
                         onLoadFen = vm::loadFenIntoAnalysis,
+                        onReturnToMainLine = vm::returnToMainLine,
+                        onSaveAnalysisPgn = vm::saveCurrentAnalysisToPgn,
                         activeLargeDb = activeLargeDb,
                         activeLargeDbIndex = activeLargeDbGameIndex,
                         activeFilterSummary = activeFilterSummary,
@@ -389,11 +393,14 @@ fun NeonChessRoot(
                         settings = settings,
                         consoleLogs = consoleLogs,
                         isInstalling = isInstalling,
+                        engineOptionDefs = engineOptionDefs,
+                        isProbingOptions = isProbingOptions,
                         onInstallFromUri = vm::installEngineFromUri,
                         onScanOex = vm::scanOexEngines,
                         onAssignPrimary = vm::setPrimaryEngine,
                         onAssignSecondary = vm::setSecondaryEngine,
                         onSaveEngineConfig = vm::updateEngineConfig,
+                        onProbeEngineOptions = vm::probeEngineOptions,
                         onDeleteEngine = vm::deleteEngine,
                         onClearConsole = vm::clearConsole
                     )

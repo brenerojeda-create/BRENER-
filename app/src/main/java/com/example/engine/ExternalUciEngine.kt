@@ -34,6 +34,7 @@ class ExternalUciEngine(
     var detectedAuthor: String = initialProfile.author
         private set
     val discoveredOptions: MutableList<String> = mutableListOf()
+    val discoveredOptionDefs: MutableList<UciOptionDef> = mutableListOf()
 
     override suspend fun initialize(onLog: (ConsoleDirection, String) -> Unit): Boolean = withContext(Dispatchers.IO) {
         val path = profile.binaryPath
@@ -68,9 +69,19 @@ class ExternalUciEngine(
                         line.startsWith("id name ") -> detectedName = line.removePrefix("id name ").trim()
                         line.startsWith("id author ") -> detectedAuthor = line.removePrefix("id author ").trim()
                         line.startsWith("option name ") -> {
-                            val namePart = line.substringAfter("option name ").substringBefore(" type ").trim()
-                            if (namePart.isNotEmpty() && namePart !in discoveredOptions) {
-                                discoveredOptions.add(namePart)
+                            val parsed = parseUciOptionLine(line)
+                            if (parsed != null) {
+                                if (parsed.name !in discoveredOptions) {
+                                    discoveredOptions.add(parsed.name)
+                                }
+                                if (discoveredOptionDefs.none { it.name.equals(parsed.name, ignoreCase = true) }) {
+                                    discoveredOptionDefs.add(parsed)
+                                }
+                            } else {
+                                val namePart = line.substringAfter("option name ").substringBefore(" type ").trim()
+                                if (namePart.isNotEmpty() && namePart !in discoveredOptions) {
+                                    discoveredOptions.add(namePart)
+                                }
                             }
                         }
                         line.trim() == "uciok" -> return@withTimeoutOrNull true
@@ -337,5 +348,56 @@ class ExternalUciEngine(
             pvUci = pvUci,
             pvSan = uciPvToSan(fen, pvUci)
         )
+    }
+
+    companion object {
+        suspend fun probeOptions(
+            profile: EngineProfile,
+            onLog: (ConsoleDirection, String) -> Unit
+        ): List<UciOptionDef> = withContext(Dispatchers.IO) {
+            val path = profile.binaryPath ?: return@withContext emptyList()
+            val file = File(path)
+            if (!file.exists()) return@withContext emptyList()
+            if (!file.canExecute()) file.setExecutable(true, false)
+
+            var proc: Process? = null
+            var writer: BufferedWriter? = null
+            var reader: BufferedReader? = null
+            val defs = mutableListOf<UciOptionDef>()
+            try {
+                proc = ProcessBuilder(file.absolutePath)
+                    .directory(file.parentFile)
+                    .redirectErrorStream(true)
+                    .start()
+                writer = BufferedWriter(OutputStreamWriter(proc.outputStream))
+                reader = BufferedReader(InputStreamReader(proc.inputStream))
+                onLog(ConsoleDirection.OUT, "uci")
+                writer.write("uci\n")
+                writer.flush()
+
+                withTimeoutOrNull(5_000L) {
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.startsWith("option name ")) {
+                            val parsed = parseUciOptionLine(line)
+                            if (parsed != null && defs.none { it.name.equals(parsed.name, ignoreCase = true) }) {
+                                defs.add(parsed)
+                            }
+                        } else if (line.trim() == "uciok") {
+                            onLog(ConsoleDirection.IN, "uciok (${defs.size} opciones UCI detectadas)")
+                            break
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                onLog(ConsoleDirection.ERR, "Error leyendo opciones UCI: ${e.message}")
+            } finally {
+                try { writer?.write("quit\n"); writer?.flush() } catch (_: Exception) {}
+                try { reader?.close() } catch (_: Exception) {}
+                try { writer?.close() } catch (_: Exception) {}
+                try { proc?.destroy() } catch (_: Exception) {}
+            }
+            defs
+        }
     }
 }

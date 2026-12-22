@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -30,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.chess.BoardSnapshot
+import com.example.chess.CaptureGhost
 import com.example.chess.ChessMove
 import com.example.chess.Piece
 import com.example.chess.PieceColor
@@ -97,6 +100,8 @@ fun NeonChessBoard(
     showLegalDots: Boolean,
     showCracks: Boolean = true,
     arrows: List<BoardArrow> = emptyList(),
+    captureGhost: CaptureGhost? = null,
+    captureGhostDurationMs: Long = 1500L,
     onSquareTapped: (Int) -> Unit,
     onMoveDrag: (fromSq: Int, toSq: Int) -> Unit,
     modifier: Modifier = Modifier
@@ -115,6 +120,36 @@ fun NeonChessBoard(
         ),
         label = "pulse_alpha"
     )
+    val twinklePhase by pulseTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "star_twinkle"
+    )
+
+    // Translucent captured-piece ghost animation (1s if < 6s/move, 2s if >= 6s/move)
+    val ghostAlphaAnim = remember { Animatable(0f) }
+    var activeGhost by remember { mutableStateOf<CaptureGhost?>(null) }
+    LaunchedEffect(captureGhost?.id) {
+        if (captureGhost != null) {
+            activeGhost = captureGhost
+            ghostAlphaAnim.snapTo(0.68f)
+            ghostAlphaAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(
+                    durationMillis = captureGhostDurationMs.coerceIn(600L, 2500L).toInt(),
+                    easing = LinearEasing
+                )
+            )
+            activeGhost = null
+        } else {
+            ghostAlphaAnim.snapTo(0f)
+            activeGhost = null
+        }
+    }
 
     var draggingFromSq by remember { mutableStateOf<Int?>(null) }
     var dragPosition by remember { mutableStateOf<Offset?>(null) }
@@ -201,6 +236,9 @@ fun NeonChessBoard(
             val borderGlowW = (2.4f + 2.6f * neonIntensity)
             val borderCoreW = (0.9f + 0.7f * neonIntensity)
             val lastMove = snapshot.lastMove
+            val lastMovedColor: PieceColor? = lastMove?.let {
+                Piece.fromEncoded(snapshot.pieces[it.to])?.color ?: snapshot.sideToMove.opposite()
+            }
 
             // 1. Draw 64 squares with glowing neon grid borders
             for (displayRow in 0..7) {
@@ -237,13 +275,24 @@ fun NeonChessBoard(
                         )
                     }
 
-                    // Last move highlight
-                    if (lastMove != null && (lastMove.from == sq || lastMove.to == sq)) {
-                        drawRoundRect(
-                            color = boardTheme.lastMoveTint,
+                    // Last move luminous metallic highlight (independent per square color & moved piece color)
+                    val isLastFrom = lastMove != null && lastMove.from == sq
+                    val isLastTo = lastMove != null && lastMove.to == sq
+                    val isLastMoveSq = isLastFrom || isLastTo
+                    var lastMovePalette: LastMoveMetallicStyle? = null
+                    if (isLastMoveSq && lastMovedColor != null) {
+                        val palette = lastMoveMetallicStyle(
+                            movedColor = lastMovedColor,
+                            isLightSquare = isLight
+                        )
+                        lastMovePalette = palette
+                        drawMetallicLastMoveTile(
                             topLeft = rectTopLeft,
                             size = rectSize,
-                            cornerRadius = corner
+                            corner = corner,
+                            style = palette,
+                            isDestination = isLastTo,
+                            twinkle = twinklePhase
                         )
                     }
 
@@ -279,17 +328,18 @@ fun NeonChessBoard(
                     val sqBorderColor = when {
                         snapshot.checkedKingSquare == sq -> NeonCrimson
                         selectedSquare == sq -> NeonEmerald
-                        lastMove != null && (lastMove.from == sq || lastMove.to == sq) -> boardTheme.borderColor
+                        lastMovePalette != null -> lastMovePalette.borderColor
                         else -> boardTheme.borderColor.copy(alpha = (if (isCeleste) 0.58f else 0.48f) + 0.32f * neonIntensity)
                     }
                     val glowAlpha = when {
                         snapshot.checkedKingSquare == sq -> 0.62f * pulseAlpha
                         selectedSquare == sq -> 0.72f * neonIntensity
-                        lastMove != null && (lastMove.from == sq || lastMove.to == sq) -> 0.56f * neonIntensity
+                        lastMovePalette != null -> (if (isLastTo) 0.92f else 0.78f) * (0.65f + 0.35f * twinklePhase)
                         else -> (if (isCeleste) 0.34f else 0.28f) * neonIntensity
                     }
                     val coreAlpha = when {
                         selectedSquare == sq -> 1f
+                        lastMovePalette != null -> 1f
                         isCeleste -> 0.88f * neonIntensity
                         else -> 0.78f * neonIntensity
                     }
@@ -306,8 +356,28 @@ fun NeonChessBoard(
                         topLeft = rectTopLeft,
                         size = rectSize,
                         cornerRadius = corner,
-                        style = Stroke(width = if (isCeleste) borderCoreW * 1.15f else borderCoreW)
+                        style = Stroke(
+                            width = when {
+                                lastMovePalette != null && isLastTo -> borderCoreW * 2.1f
+                                lastMovePalette != null -> borderCoreW * 1.65f
+                                isCeleste -> borderCoreW * 1.15f
+                                else -> borderCoreW
+                            }
+                        )
                     )
+
+                    // Twinkling 4-point decorative stars on last move origin & destination
+                    if (lastMovePalette != null) {
+                        drawLastMoveStars(
+                            left = left + inset,
+                            top = top + inset,
+                            tileSize = sqSize - inset * 2f,
+                            starColor = lastMovePalette.starColor,
+                            accentColor = lastMovePalette.borderColor,
+                            isDestination = isLastTo,
+                            twinkle = twinklePhase
+                        )
+                    }
 
                     // Coordinates inside edge squares
                     if (showCoordinates) {
@@ -365,6 +435,32 @@ fun NeonChessBoard(
                         }
                     }
 
+                    // Draw translucent ghost of recently captured piece right at the capture square
+                    val ghost = activeGhost
+                    val gAlpha = ghostAlphaAnim.value
+                    if (ghost != null && ghost.square == sq && gAlpha > 0.02f) {
+                        drawCircle(
+                            color = (if (ghost.piece.color == PieceColor.WHITE) Color(0xFFE2E8F0) else Color(0xFFEF4444))
+                                .copy(alpha = (gAlpha * 0.55f).coerceIn(0f, 0.45f)),
+                            radius = sqSize * 0.43f,
+                            center = Offset(left + sqSize / 2f, top + sqSize / 2f),
+                            style = Stroke(width = (sqSize * 0.055f).coerceAtLeast(2f))
+                        )
+                        val ghostScale = 0.86f
+                        val ghostSize = sqSize * ghostScale
+                        val ghostOffset = Offset(
+                            left + (sqSize - ghostSize) / 2f + sqSize * 0.08f,
+                            top + (sqSize - ghostSize) / 2f - sqSize * 0.07f
+                        )
+                        drawChessPiece(
+                            piece = ghost.piece,
+                            topLeft = ghostOffset,
+                            squareSize = ghostSize,
+                            neonAccent = Color.White,
+                            alpha = gAlpha.coerceIn(0f, 0.62f)
+                        )
+                    }
+
                     // Legal move indicators
                     if (showLegalDots && sq in legalTargetMap) {
                         val isCap = legalTargetMap[sq]?.isCapture == true || encoded != 0
@@ -413,6 +509,150 @@ fun NeonChessBoard(
             }
         }
     }
+}
+
+private data class LastMoveMetallicStyle(
+    val gradientColors: List<Color>,
+    val sheenColor: Color,
+    val borderColor: Color,
+    val starColor: Color
+)
+
+/**
+ * Exact per-square metallic palette requested for the most recent move:
+ * - White piece on white square  -> Brillo metálico gris
+ * - White piece on celeste sq    -> Brillo metálico gris celeste
+ * - Red piece on white square    -> Brillo plateado rojizo
+ * - Red piece on celeste square  -> Brillo mezcla de celeste con rojo
+ */
+private fun lastMoveMetallicStyle(
+    movedColor: PieceColor,
+    isLightSquare: Boolean
+): LastMoveMetallicStyle = when {
+    movedColor == PieceColor.WHITE && isLightSquare -> LastMoveMetallicStyle(
+        gradientColors = listOf(Color(0xCC94A3B8), Color(0xBB64748B), Color(0xCCCBD5E1)),
+        sheenColor = Color(0x99F8FAFC),
+        borderColor = Color(0xFF475569),
+        starColor = Color(0xFFF8FAFC)
+    )
+    movedColor == PieceColor.WHITE && !isLightSquare -> LastMoveMetallicStyle(
+        gradientColors = listOf(Color(0xC47DD3FC), Color(0xBA64748B), Color(0xC40284C7)),
+        sheenColor = Color(0x99E0F2FE),
+        borderColor = Color(0xFF0369A1),
+        starColor = Color(0xFFE0F2FE)
+    )
+    movedColor == PieceColor.BLACK && isLightSquare -> LastMoveMetallicStyle(
+        gradientColors = listOf(Color(0xC8E2E8F0), Color(0xBCFCA5A5), Color(0xC8DC2626)),
+        sheenColor = Color(0x99FFF1F2),
+        borderColor = Color(0xFFB91C1C),
+        starColor = Color(0xFFFFFFFF)
+    )
+    else -> LastMoveMetallicStyle(
+        gradientColors = listOf(Color(0xCC38BDF8), Color(0xB8C084FC), Color(0xCCEF4444)),
+        sheenColor = Color(0x99FCE7F3),
+        borderColor = Color(0xFFE11D48),
+        starColor = Color(0xFFFFF1F2)
+    )
+}
+
+private fun DrawScope.drawMetallicLastMoveTile(
+    topLeft: Offset,
+    size: Size,
+    corner: CornerRadius,
+    style: LastMoveMetallicStyle,
+    isDestination: Boolean,
+    twinkle: Float
+) {
+    // Rich metallic diagonal gradient fill
+    drawRoundRect(
+        brush = Brush.linearGradient(
+            colors = style.gradientColors,
+            start = topLeft,
+            end = Offset(topLeft.x + size.width, topLeft.y + size.height)
+        ),
+        topLeft = topLeft,
+        size = size,
+        cornerRadius = corner,
+        alpha = if (isDestination) 0.88f else 0.72f
+    )
+    // Specular metallic sheen band sweeping across the tile
+    val sheenAlpha = (if (isDestination) 0.42f else 0.28f) + 0.16f * twinkle
+    drawRoundRect(
+        brush = Brush.linearGradient(
+            colorStops = arrayOf(
+                0.0f to Color.Transparent,
+                0.35f to style.sheenColor.copy(alpha = sheenAlpha),
+                0.55f to Color.White.copy(alpha = sheenAlpha * 0.85f),
+                0.72f to Color.Transparent,
+                1.0f to Color.Transparent
+            ),
+            start = topLeft,
+            end = Offset(topLeft.x + size.width, topLeft.y + size.height)
+        ),
+        topLeft = topLeft,
+        size = size,
+        cornerRadius = corner
+    )
+    // Subtle inner origin diamond mark so empty 'from' squares pop instantly
+    if (!isDestination) {
+        val cx = topLeft.x + size.width / 2f
+        val cy = topLeft.y + size.height / 2f
+        val r = size.minDimension * 0.18f
+        val diamond = Path().apply {
+            moveTo(cx, cy - r)
+            lineTo(cx + r, cy)
+            lineTo(cx, cy + r)
+            lineTo(cx - r, cy)
+            close()
+        }
+        drawPath(diamond, color = style.starColor.copy(alpha = 0.72f))
+        drawPath(diamond, color = style.borderColor.copy(alpha = 0.85f), style = Stroke(width = 1.6f))
+    }
+}
+
+private fun DrawScope.drawLastMoveStars(
+    left: Float,
+    top: Float,
+    tileSize: Float,
+    starColor: Color,
+    accentColor: Color,
+    isDestination: Boolean,
+    twinkle: Float
+) {
+    val big = tileSize * (if (isDestination) 0.135f else 0.105f)
+    val small = big * 0.72f
+    val pulseA = 0.65f + 0.35f * twinkle
+    val pulseB = 0.65f + 0.35f * (1f - twinkle)
+
+    // 4-point decorative sparkles tucked near tile corners so pieces stay crystal clear
+    drawFourPointStar(Offset(left + tileSize * 0.16f, top + tileSize * 0.16f), big * pulseA, starColor.copy(alpha = 0.95f), accentColor)
+    drawFourPointStar(Offset(left + tileSize * 0.84f, top + tileSize * 0.17f), small * pulseB, starColor.copy(alpha = 0.9f), accentColor)
+    drawFourPointStar(Offset(left + tileSize * 0.83f, top + tileSize * 0.83f), big * pulseB, starColor.copy(alpha = 0.95f), accentColor)
+    if (isDestination) {
+        drawFourPointStar(Offset(left + tileSize * 0.17f, top + tileSize * 0.82f), small * pulseA, starColor.copy(alpha = 0.88f), accentColor)
+    }
+}
+
+private fun DrawScope.drawFourPointStar(
+    center: Offset,
+    radius: Float,
+    fillColor: Color,
+    outlineColor: Color
+) {
+    val inner = radius * 0.28f
+    val path = Path().apply {
+        moveTo(center.x, center.y - radius)
+        lineTo(center.x + inner, center.y - inner)
+        lineTo(center.x + radius, center.y)
+        lineTo(center.x + inner, center.y + inner)
+        lineTo(center.x, center.y + radius)
+        lineTo(center.x - inner, center.y + inner)
+        lineTo(center.x - radius, center.y)
+        lineTo(center.x - inner, center.y - inner)
+        close()
+    }
+    drawPath(path, color = fillColor)
+    drawPath(path, color = outlineColor.copy(alpha = 0.65f), style = Stroke(width = 0.9f))
 }
 
 private fun DrawScope.drawNeonArrow(arrow: BoardArrow, sqSize: Float, flipped: Boolean) {

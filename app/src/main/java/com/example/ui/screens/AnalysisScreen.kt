@@ -18,8 +18,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.AutoGraph
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentPaste
@@ -95,6 +97,8 @@ fun AnalysisScreen(
     onSelectPly: (Int) -> Unit,
     onFlip: () -> Unit,
     onLoadFen: (String) -> Unit,
+    onReturnToMainLine: () -> Unit,
+    onSaveAnalysisPgn: () -> Unit,
     activeLargeDb: LargePgnDatabaseInfo? = null,
     activeLargeDbIndex: Int? = null,
     activeFilterSummary: String = "",
@@ -163,6 +167,7 @@ fun AnalysisScreen(
             )
 
             // Interactive Board with MultiPV Arrows (full width, un-shrunk)
+            val analysisGhostMs = if (settings.analysisMoveTimeSec < 6) 1000L else 2000L
             NeonChessBoard(
                 snapshot = state.game.snapshot,
                 selectedSquare = state.game.selectedSquare,
@@ -174,6 +179,8 @@ fun AnalysisScreen(
                 showLegalDots = settings.showLegalDots,
                 showCracks = settings.showCracks,
                 arrows = pvArrows,
+                captureGhost = state.game.lastCaptureGhost,
+                captureGhostDurationMs = analysisGhostMs,
                 onSquareTapped = onSquareTapped,
                 onMoveDrag = onMoveDrag,
                 modifier = Modifier.fillMaxWidth()
@@ -233,6 +240,55 @@ fun AnalysisScreen(
                 }
             }
 
+            // Variation active banner: lets user return to the preserved main line with 1 tap
+            if (state.branchFromPly != null) {
+                Surface(
+                    color = NeonAmber.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, NeonAmber.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Variante desde jug. ${(state.branchFromPly + 2) / 2}",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                color = NeonAmber
+                            )
+                            Text(
+                                text = "Principal guardada (${state.mainLineMoves.size} m. jug.)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Button(
+                            onClick = onReturnToMainLine,
+                            colors = ButtonDefaults.buttonColors(containerColor = NeonAmber, contentColor = Obsidian950),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("analysis_return_mainline_btn")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Principal", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
             // Scrubber + Navigation buttons
             MoveListStrip(
                 moves = state.game.moves,
@@ -255,7 +311,7 @@ fun AnalysisScreen(
             // Primary Analysis Action Controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Button(
                     onClick = onToggleAnalysis,
@@ -265,27 +321,34 @@ fun AnalysisScreen(
                     ),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
-                        .weight(1.4f)
+                        .weight(1.35f)
                         .height(48.dp)
                         .testTag("analysis_toggle_btn")
                 ) {
                     Icon(if (state.isAnalyzing) Icons.Default.Stop else Icons.Default.PlayArrow, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
-                    Text(if (state.isAnalyzing) "Detener" else "Analizar (${settings.analysisMoveTimeSec}s)", fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(if (state.isAnalyzing) "Detener" else "Analizar (${settings.analysisMoveTimeSec}s)", fontWeight = FontWeight.Bold, maxLines = 1, fontSize = 12.sp)
                 }
                 ActionPillButton(
                     icon = Icons.Default.AllInclusive,
                     label = if (state.infiniteMode) "Inf: ON" else "Infinito",
                     color = if (state.infiniteMode) NeonEmerald else TextSecondary,
                     onClick = onToggleInfinite,
-                    modifier = Modifier.weight(0.75f)
+                    modifier = Modifier.weight(0.68f)
                 )
                 ActionPillButton(
                     icon = Icons.Default.AutoGraph,
                     label = "PGN Full",
                     color = NeonAmber,
                     onClick = onFullGameSweep,
-                    modifier = Modifier.weight(0.85f).testTag("analysis_sweep_btn")
+                    modifier = Modifier.weight(0.74f).testTag("analysis_sweep_btn")
+                )
+                ActionPillButton(
+                    icon = Icons.Default.BookmarkAdd,
+                    label = "Guardar",
+                    color = NeonCyan,
+                    onClick = onSaveAnalysisPgn,
+                    modifier = Modifier.weight(0.72f).testTag("analysis_save_pgn_btn")
                 )
             }
 
