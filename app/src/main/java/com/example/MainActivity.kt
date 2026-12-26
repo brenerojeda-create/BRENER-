@@ -360,6 +360,7 @@ fun NeonChessRoot(
                         onLoadFen = vm::loadFenIntoArena,
                         onSaveMatchToLibrary = vm::saveMatchRecordToLibrary,
                         onAnalyzeMatch = vm::loadMatchRecordIntoAnalysis,
+                        onExportMatchesPgn = { uri -> vm.exportPgnBundleToUri(uri, includeLibrary = false, includeMatches = true) },
                         activeLargeDb = activeLargeDb,
                         activeLargeDbIndex = activeLargeDbGameIndex,
                         activeFilterSummary = activeFilterSummary,
@@ -379,6 +380,9 @@ fun NeonChessRoot(
                         onSquareTapped = vm::onAnalysisSquareTapped,
                         onMoveDrag = vm::onAnalysisMoveDrag,
                         onSelectPly = vm::selectAnalysisPly,
+                        onSelectNode = vm::selectAnalysisNode,
+                        onUpdateComment = vm::updateCurrentAnalysisComment,
+                        onOpenPgnForReading = vm::openSmallPgnForReading,
                         onFlip = vm::flipAnalysisBoard,
                         onLoadFen = vm::loadFenIntoAnalysis,
                         onReturnToMainLine = vm::returnToMainLine,
@@ -428,7 +432,9 @@ fun NeonChessRoot(
                         onApplyPieceFilter = vm::applyPieceFilter,
                         onClearPieceFilter = vm::clearPieceFilter,
                         onLoadLargeGame = vm::loadLargePgnGame,
-                        onLoadRandomLargeGame = vm::loadRandomGameFromLargeDb
+                        onLoadRandomLargeGame = vm::loadRandomGameFromLargeDb,
+                        matchesCount = recentMatches.size,
+                        onExportHistoryPgn = { uri, incLib, incMatches -> vm.exportPgnBundleToUri(uri, incLib, incMatches) }
                     )
                 }
             }
@@ -449,6 +455,8 @@ fun NeonChessRoot(
                 onSoundToggle = vm::setSoundEnabled,
                 onAmbientToggle = vm::setAmbientSoundEnabled,
                 onHapticsToggle = vm::setHapticsEnabled,
+                onPgnReaderToggle = vm::setPgnReaderMode,
+                onOpenPgnForReading = vm::openSmallPgnForReading,
                 onDismiss = { showAppearanceDialog = false }
             )
         }

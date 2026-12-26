@@ -84,6 +84,10 @@ class ChessRepository(
         matchDao.clearAll()
     }
 
+    suspend fun getAllPgnGames(): List<SavedPgnEntity> = pgnDao.getAll()
+
+    suspend fun getAllMatchRecords(): List<MatchRecordEntity> = matchDao.getAll()
+
     private fun SavedEngineEntity.toProfile(): EngineProfile {
         val kindEnum = runCatching { EngineKind.valueOf(kind) }.getOrDefault(EngineKind.BUILT_IN_PRO)
         val statusEnum = runCatching { EngineStatus.valueOf(status) }.getOrDefault(EngineStatus.READY)

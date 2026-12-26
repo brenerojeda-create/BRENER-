@@ -122,7 +122,11 @@ data class MoveRecord(
     val mateWhite: Int? = null,
     val classification: MoveClassification? = null,
     val bestMoveUci: String? = null,
-    val cpLoss: Int? = null
+    val cpLoss: Int? = null,
+    val depth: Int? = null,
+    val comment: String = "",
+    val nags: List<Int> = emptyList(),
+    val nodeId: String = ""
 )
 
 data class BoardSnapshot(

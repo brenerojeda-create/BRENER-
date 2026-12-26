@@ -29,7 +29,8 @@ data class UserSettings(
     val analysisMultiPv: Int = 2,
     val primaryEngineId: String = "builtin_pro",
     val secondaryEngineId: String = "builtin_tactical",
-    val analysisEngineSlot: Int = 1
+    val analysisEngineSlot: Int = 1,
+    val pgnReaderMode: Boolean = false
 )
 
 class AppPreferences(private val context: Context) {
@@ -51,6 +52,7 @@ class AppPreferences(private val context: Context) {
         val PRIMARY_ENGINE = stringPreferencesKey("primary_engine_id")
         val SECONDARY_ENGINE = stringPreferencesKey("secondary_engine_id")
         val ANALYSIS_SLOT = intPreferencesKey("analysis_engine_slot")
+        val PGN_READER_MODE = booleanPreferencesKey("pgn_reader_mode")
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -71,7 +73,8 @@ class AppPreferences(private val context: Context) {
             analysisMultiPv = prefs[Keys.ANALYSIS_MULTIPV] ?: 2,
             primaryEngineId = prefs[Keys.PRIMARY_ENGINE] ?: "builtin_pro",
             secondaryEngineId = prefs[Keys.SECONDARY_ENGINE] ?: "builtin_tactical",
-            analysisEngineSlot = prefs[Keys.ANALYSIS_SLOT] ?: 1
+            analysisEngineSlot = prefs[Keys.ANALYSIS_SLOT] ?: 1,
+            pgnReaderMode = prefs[Keys.PGN_READER_MODE] ?: false
         )
     }
 
@@ -92,4 +95,5 @@ class AppPreferences(private val context: Context) {
     suspend fun setPrimaryEngine(id: String) = context.dataStore.edit { it[Keys.PRIMARY_ENGINE] = id }
     suspend fun setSecondaryEngine(id: String) = context.dataStore.edit { it[Keys.SECONDARY_ENGINE] = id }
     suspend fun setAnalysisEngineSlot(slot: Int) = context.dataStore.edit { it[Keys.ANALYSIS_SLOT] = slot.coerceIn(1, 2) }
+    suspend fun setPgnReaderMode(enabled: Boolean) = context.dataStore.edit { it[Keys.PGN_READER_MODE] = enabled }
 }

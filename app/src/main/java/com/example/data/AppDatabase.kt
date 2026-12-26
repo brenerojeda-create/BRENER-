@@ -81,6 +81,9 @@ interface PgnDao {
     @Query("SELECT * FROM pgn_games ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<SavedPgnEntity>>
 
+    @Query("SELECT * FROM pgn_games ORDER BY createdAt ASC")
+    suspend fun getAll(): List<SavedPgnEntity>
+
     @Query("SELECT COUNT(*) FROM pgn_games")
     suspend fun count(): Int
 
@@ -95,6 +98,9 @@ interface PgnDao {
 interface MatchRecordDao {
     @Query("SELECT * FROM match_records ORDER BY createdAt DESC LIMIT 50")
     fun observeRecent(): Flow<List<MatchRecordEntity>>
+
+    @Query("SELECT * FROM match_records ORDER BY createdAt ASC")
+    suspend fun getAll(): List<MatchRecordEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(record: MatchRecordEntity): Long

@@ -52,11 +52,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.example.chess.algebraicToSquare
 import com.example.data.LargePgnDatabaseInfo
 import com.example.data.UserSettings
 import com.example.engine.EngineProfile
 import com.example.ui.AnalysisModeUiState
+import com.example.ui.components.AnnotatedPgnTreePanel
 import com.example.ui.components.BoardArrow
 import com.example.ui.components.EvalHistoryGraph
 import com.example.ui.components.FenPasteDialog
@@ -95,6 +99,9 @@ fun AnalysisScreen(
     onSquareTapped: (Int) -> Unit,
     onMoveDrag: (Int, Int) -> Unit,
     onSelectPly: (Int) -> Unit,
+    onSelectNode: (String?) -> Unit,
+    onUpdateComment: (String) -> Unit,
+    onOpenPgnForReading: (Uri) -> Unit,
     onFlip: () -> Unit,
     onLoadFen: (String) -> Unit,
     onReturnToMainLine: () -> Unit,
@@ -108,6 +115,11 @@ fun AnalysisScreen(
     val activeEngine = if (state.selectedEngineSlot == 1) engine1 else engine2
     val accent = if (state.selectedEngineSlot == 1) NeonCyan else NeonViolet
     var showFenDialog by remember { mutableStateOf(false) }
+    val readerPgnPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onOpenPgnForReading(uri)
+    }
 
     val pvArrows = remember(state.lines) {
         val colors = listOf(NeonEmerald, NeonCyan, NeonViolet)
@@ -162,8 +174,13 @@ fun AnalysisScreen(
 
             // Eval bar
             HorizontalEvalBar(
-                scoreCpWhite = topLine?.scoreCpWhite ?: currentMoveRec?.evalCpWhite ?: (state.game.snapshot.materialBalanceWhite * 100),
-                mateWhite = topLine?.mateInWhite ?: currentMoveRec?.mateWhite
+                scoreCpWhite = topLine?.scoreCpWhite
+                    ?: currentMoveRec?.evalCpWhite
+                    ?: (if (state.game.currentPly == 0) state.rootEvalCpWhite else null)
+                    ?: (state.game.snapshot.materialBalanceWhite * 100),
+                mateWhite = topLine?.mateInWhite
+                    ?: currentMoveRec?.mateWhite
+                    ?: (if (state.game.currentPly == 0) state.rootMateWhite else null)
             )
 
             // Interactive Board with MultiPV Arrows (full width, un-shrunk)
@@ -360,6 +377,21 @@ fun AnalysisScreen(
                     onNextRandom = onNextRandomGame
                 )
             }
+
+            // Annotated PGN Tree Viewer (variations, comments, evals, NAGs, reader mode)
+            AnnotatedPgnTreePanel(
+                moveTree = state.moveTree,
+                currentNodeId = state.currentNodeId,
+                rootComment = state.rootComment,
+                rootEvalCpWhite = state.rootEvalCpWhite,
+                rootMateWhite = state.rootMateWhite,
+                rootDepth = state.rootDepth,
+                readerModeEnabled = settings.pgnReaderMode,
+                isEngineRunning = state.isAnalyzing,
+                onSelectNode = onSelectNode,
+                onOpenPgnForReading = { readerPgnPicker.launch(arrayOf("*/*")) },
+                onUpdateCurrentComment = onUpdateComment
+            )
 
             // Time control (default 6s configurable) + MultiPV selector
             Surface(

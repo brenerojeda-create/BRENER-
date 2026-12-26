@@ -28,9 +28,9 @@ val TextMuted = Color(0xFF6D839E)
 
 // Piece Colors (Light Pearl vs Rich Crimson Red)
 val PieceWhiteFill = Color(0xFFFAFBFD)
-val PieceWhiteStroke = Color(0xFF1E293B)
+val PieceWhiteStroke = Color(0xFFC9D6E5)
 val PieceRedFill = Color(0xFFC81E28)
-val PieceRedStroke = Color(0xFFFFD8DB)
+val PieceRedStroke = Color(0xFFBE123C)
 
 enum class NeonBoardTheme(
     val id: String,

@@ -58,6 +58,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
@@ -545,9 +546,19 @@ fun AppearanceSettingsDialog(
     onSoundToggle: (Boolean) -> Unit,
     onAmbientToggle: (Boolean) -> Unit,
     onHapticsToggle: (Boolean) -> Unit,
+    onPgnReaderToggle: (Boolean) -> Unit,
+    onOpenPgnForReading: (android.net.Uri) -> Unit,
     onDismiss: () -> Unit
 ) {
     val activeTheme = LocalBoardTheme.current
+    val readerPgnPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onOpenPgnForReading(uri)
+            onDismiss()
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -720,10 +731,56 @@ fun AppearanceSettingsDialog(
 
                 ToggleRow("Grietas de piso usado", settings.showCracks, onCracksToggle)
                 ToggleRow("Sonidos de movimiento", settings.soundEnabled, onSoundToggle)
-                ToggleRow("Música ambiental aleatoria (10 pistas)", settings.ambientSoundEnabled, onAmbientToggle)
+                ToggleRow("Música ambiental aleatoria (13 pistas)", settings.ambientSoundEnabled, onAmbientToggle)
                 ToggleRow("Vibración háptica", settings.hapticsEnabled, onHapticsToggle)
                 ToggleRow("Coordenadas (a-h, 1-8)", settings.showCoordinates, onCoordinatesToggle)
                 ToggleRow("Indicadores de jugadas legales", settings.showLegalDots, onLegalDotsToggle)
+
+                Spacer(Modifier.height(4.dp))
+                Surface(
+                    color = Obsidian800,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Obsidian700, RoundedCornerShape(10.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Lectura / Análisis PGN (avanzado)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = TextSecondary
+                        )
+                        ToggleRow("Solo lectura (variantes y com.)", settings.pgnReaderMode, onPgnReaderToggle)
+                        OutlinedButton(
+                            onClick = { readerPgnPicker.launch(arrayOf("*/*")) },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_open_pgn_reader_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = null,
+                                tint = NeonEmerald,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Abrir PGN chico para leer",
+                                color = NeonEmerald,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {

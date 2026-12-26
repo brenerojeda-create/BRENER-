@@ -31,9 +31,8 @@ fun ChessPieceIcon(
 
 /**
  * Draws crisp, Staunton-inspired geometric chess pieces onto a Canvas DrawScope.
- * White pieces use bright pearl-silver gradients with dark slate outlines;
- * Black pieces use deep midnight-graphite fills with luminous rim strokes so both sides
- * remain unmistakably distinct on dark neon-bordered boards.
+ * White pieces use bright pearl-silver gradients with matching soft pearl borders;
+ * Red pieces use rich crimson gradients with matching crimson borders to reduce eye fatigue.
  */
 fun DrawScope.drawChessPiece(
     piece: Piece,
@@ -72,11 +71,11 @@ fun DrawScope.drawChessPiece(
         )
     }
 
-    val strokeColor = (if (isWhite) Color(0xFF1E293B) else Color(0xFF450A0A)).copy(alpha = a)
+    val strokeColor = (if (isWhite) Color(0xFFC9D6E5) else Color(0xFFBE123C)).copy(alpha = a)
     val innerHighlight = if (isWhite) {
-        Color(0xFF475569).copy(alpha = 0.72f * a)
+        Color(0xFFB8C7D9).copy(alpha = 0.70f * a)
     } else {
-        Color(0xFFFFD8DB).copy(alpha = 0.80f * a)
+        Color(0xFFFCA5A5).copy(alpha = 0.45f * a)
     }
     val strokeW = (s * 0.038f).coerceAtLeast(1.5f)
     val detailW = (s * 0.026f).coerceAtLeast(1f)
@@ -181,7 +180,7 @@ fun DrawScope.drawChessPiece(
             drawPath(path, color = strokeColor, style = strokeStyle)
             // Eye & mane detail
             drawCircle(
-                color = (if (isWhite) Color(0xFF0F172A) else neonAccent).copy(alpha = a),
+                color = (if (isWhite) Color(0xFF94A3B8) else Color(0xFFFCA5A5)).copy(alpha = 0.85f * a),
                 radius = s * 0.028f,
                 center = Offset(px(0.37f), py(0.35f))
             )

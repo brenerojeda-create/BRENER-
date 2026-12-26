@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
@@ -118,6 +119,8 @@ fun PgnLibraryScreen(
     onClearPieceFilter: () -> Unit,
     onLoadLargeGame: (Int, AppTab) -> Unit,
     onLoadRandomLargeGame: (AppTab) -> Unit,
+    matchesCount: Int = 0,
+    onExportHistoryPgn: (android.net.Uri, Boolean, Boolean) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -125,6 +128,8 @@ fun PgnLibraryScreen(
     var showPasteDialog by remember { mutableStateOf(false) }
     var showJumpDialog by remember { mutableStateOf(false) }
     var showFilterDialog by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
+    var pendingExportChoice by remember { mutableStateOf(Pair(true, true)) }
     var showBrowser by remember { mutableStateOf(true) }
 
     val pgnPicker = rememberLauncherForActivityResult(
@@ -137,6 +142,14 @@ fun PgnLibraryScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) onIndexLargePgnUri(uri)
+    }
+
+    val exportPgnLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/x-chess-pgn")
+    ) { uri ->
+        if (uri != null) {
+            onExportHistoryPgn(uri, pendingExportChoice.first, pendingExportChoice.second)
+        }
     }
 
     Box(
@@ -556,14 +569,44 @@ fun PgnLibraryScreen(
                 }
             }
 
-            // Small saved games in Room
+            // Small saved games in Room + Export All History button
             item {
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Partidas guardadas (${games.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextSecondary
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Partidas guardadas (${games.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = { showExportDialog = true },
+                        enabled = games.isNotEmpty() || matchesCount > 0,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("export_all_history_pgn_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Exportar historial en PGN",
+                            tint = NeonAmber,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Guardar todo (.pgn)",
+                            color = NeonAmber,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
 
             if (games.isEmpty()) {
@@ -682,6 +725,69 @@ fun PgnLibraryScreen(
                 showFilterDialog = false
             },
             onDismiss = { showFilterDialog = false }
+        )
+    }
+
+    if (showExportDialog) {
+        val dateStamp = remember {
+            java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+        }
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            containerColor = Obsidian900,
+            title = {
+                Text("Exportar historial a PGN", color = TextPrimary, style = MaterialTheme.typography.titleLarge)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Guarda tus partidas en un único archivo .pgn para cargarlo luego como tu propia base de entrenamiento aleatorio.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Button(
+                        onClick = {
+                            pendingExportChoice = true to true
+                            showExportDialog = false
+                            exportPgnLauncher.launch("neonchess_todo_$dateStamp.pgn")
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = boardTheme.accentColor, contentColor = Obsidian950),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("export_combined_pgn_btn")
+                    ) {
+                        Text("Todo combinado (${games.size + matchesCount})", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            pendingExportChoice = true to false
+                            showExportDialog = false
+                            exportPgnLauncher.launch("neonchess_biblioteca_$dateStamp.pgn")
+                        },
+                        enabled = games.isNotEmpty(),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("export_library_pgn_btn")
+                    ) {
+                        Text("Solo biblioteca guardada (${games.size})", color = NeonEmerald)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            pendingExportChoice = false to true
+                            showExportDialog = false
+                            exportPgnLauncher.launch("neonchess_duelos_$dateStamp.pgn")
+                        },
+                        enabled = matchesCount > 0,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("export_duels_pgn_btn")
+                    ) {
+                        Text("Solo historial de duelos UCI ($matchesCount)", color = NeonAmber)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showExportDialog = false }) {
+                    Text("Cancelar", color = TextSecondary)
+                }
+            }
         )
     }
 }

@@ -14,7 +14,9 @@ import com.example.chess.GameStatus
 import com.example.chess.MoveClassification
 import com.example.chess.MoveRecord
 import com.example.chess.ParsedPgnGame
+import com.example.chess.PgnMoveNode
 import com.example.chess.PgnParser
+import com.example.chess.PgnTreeUtils
 import com.example.chess.PieceColor
 import com.example.chess.PieceType
 import com.example.chess.squareIndex
@@ -110,7 +112,13 @@ data class AnalysisModeUiState(
     val lines: List<EngineInfoLine> = emptyList(),
     val selectedEngineSlot: Int = 1,
     val mainLineMoves: List<MoveRecord> = emptyList(),
-    val branchFromPly: Int? = null
+    val branchFromPly: Int? = null,
+    val moveTree: List<PgnMoveNode> = emptyList(),
+    val currentNodeId: String? = null,
+    val rootComment: String = "",
+    val rootEvalCpWhite: Int? = null,
+    val rootMateWhite: Int? = null,
+    val rootDepth: Int? = null
 )
 
 class ChessViewModel(application: Application) : AndroidViewModel(application) {
@@ -377,6 +385,17 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         preferences.setAnalysisEngineSlot(slot)
         _analysisState.update { it.copy(selectedEngineSlot = slot) }
         if (_analysisState.value.isAnalyzing) startAnalysis()
+    }
+    fun setPgnReaderMode(enabled: Boolean) = viewModelScope.launch {
+        preferences.setPgnReaderMode(enabled)
+        if (enabled && _analysisState.value.isAnalyzing) {
+            stopAnalysis()
+        }
+        _bannerMessage.value = if (enabled) {
+            "Modo lectura PGN activado (variantes y comentarios, motor apagado)."
+        } else {
+            "Modo lectura PGN desactivado."
+        }
     }
     // endregion
 
@@ -799,14 +818,20 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 ),
                 lines = emptyList(),
                 mainLineMoves = emptyList(),
-                branchFromPly = null
+                branchFromPly = null,
+                moveTree = emptyList(),
+                currentNodeId = null,
+                rootComment = "",
+                rootEvalCpWhite = null,
+                rootMateWhite = null,
+                rootDepth = null
             )
         }
         _bannerMessage.value = "FEN cargado en Análisis."
     }
 
     fun saveMatchRecordToLibrary(record: MatchRecordEntity) = viewModelScope.launch {
-        val parsed = PgnParser.parseSingle(record.rawPgn)
+        val parsed = PgnParser.parseAnnotatedSingle(record.rawPgn) ?: PgnParser.parseSingle(record.rawPgn)
         if (parsed != null) {
             repository.savePgnGame(parsed)
             _bannerMessage.value = "Duelo guardado en tu biblioteca PGN."
@@ -816,23 +841,14 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadMatchRecordIntoAnalysis(record: MatchRecordEntity) {
-        val parsed = PgnParser.parseSingle(record.rawPgn)
+        val parsed = PgnParser.parseAnnotatedSingle(record.rawPgn)
         if (parsed == null) {
             _bannerMessage.value = "No se pudo abrir el PGN de este duelo."
             return
         }
         stopAnalysis()
-        val session = buildGameSessionFromPgn(parsed)
-        _analysisState.update {
-            it.copy(
-                game = session,
-                lines = emptyList(),
-                mainLineMoves = session.moves,
-                branchFromPly = null
-            )
-        }
+        loadParsedGameIntoAnalysis(parsed, startAtEnd = !settings.value.pgnReaderMode, prefix = "Duelo")
         _activeTab.value = AppTab.ANALYSIS
-        _bannerMessage.value = "Duelo cargado en Análisis (${parsed.sanMoves.size} medias jugadas)."
     }
     // endregion
 
@@ -1093,6 +1109,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
 
         val st = _analysisState.value
         val fen = st.game.snapshot.fen
+        val analyzedNodeId = st.currentNodeId
         val multiPv = settings.value.analysisMultiPv
         val timeMs = settings.value.analysisMoveTimeSec * 1000L
         val infinite = st.infiniteMode
@@ -1106,7 +1123,45 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 multiPv = multiPv,
                 infinite = infinite,
                 onInfo = { lines ->
-                    _analysisState.update { it.copy(lines = lines) }
+                    val top = lines.firstOrNull()
+                    _analysisState.update { cur ->
+                        // Record live engine evaluation into the analyzed node so Save PGN preserves every evaluation
+                        if (top == null || cur.currentNodeId != analyzedNodeId) {
+                            cur.copy(lines = lines)
+                        } else if (analyzedNodeId == null) {
+                            cur.copy(
+                                lines = lines,
+                                rootEvalCpWhite = top.scoreCpWhite,
+                                rootMateWhite = top.mateInWhite,
+                                rootDepth = top.depth.takeIf { it > 0 } ?: cur.rootDepth
+                            )
+                        } else {
+                            val updatedTree = PgnTreeUtils.updateNode(cur.moveTree, analyzedNodeId) { node ->
+                                node.copy(
+                                    evalCpWhite = top.scoreCpWhite,
+                                    mateWhite = top.mateInWhite,
+                                    depth = top.depth.takeIf { it > 0 } ?: node.depth,
+                                    bestMoveUci = top.pvUci.firstOrNull() ?: node.bestMoveUci
+                                )
+                            }
+                            val updatedMoves = cur.game.moves.map { rec ->
+                                if (rec.nodeId == analyzedNodeId) {
+                                    rec.copy(
+                                        evalCpWhite = top.scoreCpWhite,
+                                        mateWhite = top.mateInWhite,
+                                        depth = top.depth.takeIf { it > 0 } ?: rec.depth,
+                                        bestMoveUci = top.pvUci.firstOrNull() ?: rec.bestMoveUci
+                                    )
+                                } else rec
+                            }
+                            cur.copy(
+                                lines = lines,
+                                moveTree = updatedTree,
+                                game = cur.game.copy(moves = updatedMoves),
+                                mainLineMoves = PgnTreeUtils.extractMainLine(updatedTree).map { it.toMoveRecord() }
+                            )
+                        }
+                    }
                 },
                 onLog = { d, m -> logConsole(engineProfile.name, d, m) }
             )
@@ -1168,51 +1223,42 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         stopAnalysis()
         val st = _analysisState.value
         val curPly = st.game.currentPly
-        val existingNext = st.game.moves.getOrNull(curPly)
-
-        // If user plays the same move as the existing line, just step forward without losing later moves
-        if (existingNext != null && existingNext.uci == move.toUci()) {
-            val board = rebuildBoard(st.game.initialFen, st.game.moves.take(curPly))
-            val ghost = captureGhostFor(board, move)
-            board.makeMove(move)
-            val snap = board.snapshot(move)
-            playSoundForMove(move, snap.status)
-            _analysisState.update {
-                it.copy(
-                    game = it.game.copy(
-                        snapshot = snap,
-                        currentPly = curPly + 1,
-                        selectedSquare = null,
-                        legalMovesForSelected = emptyList(),
-                        lastCaptureGhost = ghost
-                    ),
-                    lines = emptyList()
-                )
-            }
-            if (wasAnalyzing) startAnalysis()
-            return
-        }
-
         val baseMoves = st.game.moves.take(curPly)
         val board = rebuildBoard(st.game.initialFen, baseMoves)
+        val fenBefore = board.toFen()
+        val isWhite = board.sideToMove == PieceColor.WHITE
+        val fullMoveNum = board.fullMoveNumber
         val san = board.toSan(move)
+        val uci = move.toUci()
         val ghost = captureGhostFor(board, move)
         board.makeMove(move)
         val snap = board.snapshot(move)
         playSoundForMove(move, snap.status)
 
-        val isDiverging = curPly < st.game.moves.size
-        val preservedMainLine = when {
-            isDiverging && st.branchFromPly == null -> st.game.moves
-            st.branchFromPly != null -> st.mainLineMoves
-            else -> baseMoves + MoveRecord(move, san, move.toUci(), snap.fen)
+        // Ensure moveTree stays synced if analysis started from a linear list
+        val ensuredTree = if (st.moveTree.isEmpty() && st.game.moves.isNotEmpty()) {
+            PgnTreeUtils.buildLinearTree(st.game.initialFen, st.game.moves)
+        } else {
+            st.moveTree
         }
-        val nextBranchFrom = when {
-            isDiverging && st.branchFromPly == null -> curPly
-            st.branchFromPly != null -> st.branchFromPly
-            else -> null
-        }
-        val nextMoves = baseMoves + MoveRecord(move, san, move.toUci(), snap.fen)
+        val parentId = st.currentNodeId ?: baseMoves.lastOrNull()?.nodeId?.ifBlank { null }
+        val newNode = PgnMoveNode(
+            id = PgnTreeUtils.newNodeId(),
+            move = move,
+            san = san,
+            uci = uci,
+            fenBefore = fenBefore,
+            fenAfter = snap.fen,
+            isWhiteMove = isWhite,
+            fullMoveNumber = fullMoveNum
+        )
+        val (nextTree, targetNodeId) = PgnTreeUtils.insertMove(ensuredTree, parentId, newNode)
+        val path = PgnTreeUtils.findPathToNode(nextTree, targetNodeId)
+        val nextMoves = path.map { it.toMoveRecord() }
+        val mainRecords = PgnTreeUtils.extractMainLine(nextTree).map { it.toMoveRecord() }
+        val onMain = PgnTreeUtils.isOnMainLine(nextTree, targetNodeId)
+        val enteredNewVariation = !onMain && st.branchFromPly == null
+        val branchPly = if (onMain) null else (st.branchFromPly ?: curPly)
 
         _analysisState.update {
             it.copy(
@@ -1225,61 +1271,177 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                     lastCaptureGhost = ghost
                 ),
                 lines = emptyList(),
-                mainLineMoves = preservedMainLine,
-                branchFromPly = nextBranchFrom
+                mainLineMoves = mainRecords,
+                branchFromPly = branchPly,
+                moveTree = nextTree,
+                currentNodeId = targetNodeId
             )
         }
-        if (isDiverging && st.branchFromPly == null) {
-            _bannerMessage.value = "Variante iniciada · Línea principal guardada (${preservedMainLine.size} m. jug.)."
+        if (enteredNewVariation) {
+            _bannerMessage.value = "Variante guardada en el árbol · Línea principal intacta."
         }
         saveActiveSessionNow()
         if (wasAnalyzing) startAnalysis()
     }
 
-    fun returnToMainLine() {
+    fun selectAnalysisNode(nodeId: String?) {
         val st = _analysisState.value
-        val main = st.mainLineMoves
-        if (main.isEmpty() || st.branchFromPly == null) return
         val wasAnalyzing = st.isAnalyzing
-        stopAnalysis()
-        val targetPly = st.branchFromPly.coerceIn(0, main.size)
-        val board = rebuildBoard(st.game.initialFen, main.take(targetPly))
+        if (wasAnalyzing && !st.isFullGameSweep) stopAnalysis()
+
+        val targetTree = if (st.moveTree.isEmpty() && st.game.moves.isNotEmpty()) {
+            PgnTreeUtils.buildLinearTree(st.game.initialFen, st.game.moves)
+        } else {
+            st.moveTree
+        }
+
+        val path = if (nodeId == null) emptyList() else PgnTreeUtils.findPathToNode(targetTree, nodeId)
+        if (nodeId != null && path.isEmpty()) return
+
+        val board = ChessBoard()
+        if (!board.loadFen(st.game.initialFen)) board.reset()
+        path.forEach { board.makeMove(it.move) }
+        val lastMove = path.lastOrNull()?.move
+        val pathRecords = path.map { it.toMoveRecord() }
+        val mainRecords = PgnTreeUtils.extractMainLine(targetTree).map { it.toMoveRecord() }
+        val onMain = PgnTreeUtils.isOnMainLine(targetTree, nodeId)
+        val divergencePly = if (onMain) {
+            null
+        } else {
+            var matchCount = 0
+            while (matchCount < pathRecords.size && matchCount < mainRecords.size &&
+                pathRecords[matchCount].nodeId == mainRecords[matchCount].nodeId
+            ) {
+                matchCount++
+            }
+            matchCount
+        }
+
         _analysisState.update {
             it.copy(
                 game = it.game.copy(
-                    moves = main,
+                    snapshot = board.snapshot(lastMove),
+                    moves = pathRecords,
+                    currentPly = pathRecords.size,
+                    selectedSquare = null,
+                    legalMovesForSelected = emptyList()
+                ),
+                lines = emptyList(),
+                moveTree = targetTree,
+                currentNodeId = nodeId,
+                mainLineMoves = mainRecords,
+                branchFromPly = divergencePly
+            )
+        }
+        if (wasAnalyzing && !st.isFullGameSweep) startAnalysis()
+    }
+
+    fun updateCurrentAnalysisComment(comment: String) {
+        val trimmed = comment.trim()
+        _analysisState.update { st ->
+            val nodeId = st.currentNodeId
+            if (nodeId == null) {
+                st.copy(rootComment = trimmed)
+            } else {
+                val updatedTree = PgnTreeUtils.updateNode(st.moveTree, nodeId) { it.copy(comment = trimmed) }
+                val updatedMoves = st.game.moves.map { rec ->
+                    if (rec.nodeId == nodeId) rec.copy(comment = trimmed) else rec
+                }
+                st.copy(
+                    moveTree = updatedTree,
+                    game = st.game.copy(moves = updatedMoves),
+                    mainLineMoves = PgnTreeUtils.extractMainLine(updatedTree).map { it.toMoveRecord() }
+                )
+            }
+        }
+        _bannerMessage.value = if (trimmed.isEmpty()) "Comentario eliminado." else "Comentario guardado en el análisis."
+    }
+
+    fun returnToMainLine() {
+        val st = _analysisState.value
+        val targetTree = if (st.moveTree.isEmpty() && st.mainLineMoves.isNotEmpty()) {
+            PgnTreeUtils.buildLinearTree(st.game.initialFen, st.mainLineMoves)
+        } else {
+            st.moveTree
+        }
+        val mainNodes = PgnTreeUtils.extractMainLine(targetTree)
+        if (mainNodes.isEmpty()) return
+        val wasAnalyzing = st.isAnalyzing
+        stopAnalysis()
+        val targetPly = (st.branchFromPly ?: mainNodes.size).coerceIn(0, mainNodes.size)
+        val board = ChessBoard()
+        if (!board.loadFen(st.game.initialFen)) board.reset()
+        mainNodes.take(targetPly).forEach { board.makeMove(it.move) }
+        val mainRecords = mainNodes.map { it.toMoveRecord() }
+        val targetNodeId = mainNodes.getOrNull(targetPly - 1)?.id
+        _analysisState.update {
+            it.copy(
+                game = it.game.copy(
+                    moves = mainRecords,
                     currentPly = targetPly,
-                    snapshot = board.snapshot(main.getOrNull(targetPly - 1)?.move),
+                    snapshot = board.snapshot(mainNodes.getOrNull(targetPly - 1)?.move),
                     selectedSquare = null,
                     legalMovesForSelected = emptyList(),
                     lastCaptureGhost = null
                 ),
                 lines = emptyList(),
+                moveTree = targetTree,
+                currentNodeId = targetNodeId,
+                mainLineMoves = mainRecords,
                 branchFromPly = null
             )
         }
-        _bannerMessage.value = "Volviste a la línea principal (${main.size} m. jug.)."
+        _bannerMessage.value = "Volviste a la línea principal (${mainRecords.size} m. jug.)."
         if (wasAnalyzing) startAnalysis()
     }
 
     fun saveCurrentAnalysisToPgn() = viewModelScope.launch {
         val st = _analysisState.value
-        if (st.game.moves.isEmpty() && st.game.initialFen == ChessBoard.STARTING_FEN) {
+        if (st.game.moves.isEmpty() && st.moveTree.isEmpty() &&
+            st.game.initialFen == ChessBoard.STARTING_FEN && st.rootComment.isBlank()
+        ) {
             _bannerMessage.value = "Mueve al menos una jugada o carga un FEN para guardar el análisis."
             return@launch
         }
+        val treeToSave = if (st.moveTree.isNotEmpty()) {
+            st.moveTree
+        } else {
+            PgnTreeUtils.buildLinearTree(st.game.initialFen, st.game.moves)
+        }
         val engineName = (if (st.selectedEngineSlot == 1) primaryEngine() else secondaryEngine())?.name ?: "Motor UCI"
-        val label = if (st.branchFromPly != null) "Análisis Variante ($engineName)" else "Análisis UCI ($engineName)"
-        val pgn = buildPgnForSession(
+        val stats = PgnTreeUtils.computeStats(treeToSave)
+        val label = if (stats.variationCount > 0) "Análisis + Variantes ($engineName)" else "Análisis UCI ($engineName)"
+        val today = SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())
+        val result = when (st.game.snapshot.status) {
+            GameStatus.CHECKMATE_WHITE_WINS -> "1-0"
+            GameStatus.CHECKMATE_BLACK_WINS -> "0-1"
+            else -> "*"
+        }
+        val pgn = PgnTreeUtils.exportTree(
             event = label,
             white = st.game.title.ifBlank { "Análisis" },
             black = engineName,
-            game = st.game
+            result = result,
+            initialFen = st.game.initialFen,
+            moveTree = treeToSave,
+            rootComment = st.rootComment,
+            rootEvalCpWhite = st.rootEvalCpWhite,
+            rootMateWhite = st.rootMateWhite,
+            rootDepth = st.rootDepth,
+            date = today
         )
-        PgnParser.parseSingle(pgn)?.let {
-            repository.savePgnGame(it)
-            _bannerMessage.value = "Análisis guardado en tu biblioteca PGN."
-        } ?: run {
+        val parsed = PgnParser.parseAnnotatedSingle(pgn)
+        if (parsed != null) {
+            repository.savePgnGame(parsed)
+            val totalEvals = stats.evalCount + if (st.rootEvalCpWhite != null || st.rootMateWhite != null) 1 else 0
+            val details = buildList {
+                if (totalEvals > 0) add("$totalEvals eval.")
+                if (stats.variationCount > 0) add("${stats.variationCount} var.")
+                if (stats.commentCount > 0) add("${stats.commentCount} com.")
+            }
+            val suffix = if (details.isNotEmpty()) " (${details.joinToString(" · ")})" else ""
+            _bannerMessage.value = "Análisis guardado en tu biblioteca PGN$suffix."
+        } else {
             _bannerMessage.value = "No se pudo guardar el análisis."
         }
     }
@@ -1290,6 +1452,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         val st = _analysisState.value
         val safe = ply.coerceIn(0, st.game.moves.size)
         val board = rebuildBoard(st.game.initialFen, st.game.moves.take(safe))
+        val targetNodeId = st.game.moves.getOrNull(safe - 1)?.nodeId?.ifBlank { null }
         _analysisState.update {
             it.copy(
                 game = it.game.copy(
@@ -1297,7 +1460,8 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                     snapshot = board.snapshot(st.game.moves.getOrNull(safe - 1)?.move),
                     selectedSquare = null,
                     legalMovesForSelected = emptyList()
-                )
+                ),
+                currentNodeId = targetNodeId
             )
         }
         if (wasAnalyzing && !_analysisState.value.isFullGameSweep) startAnalysis()
@@ -1313,14 +1477,28 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         stopAnalysis()
         val perMoveMs = (settings.value.analysisMoveTimeSec.coerceIn(1, 6) * 400L).coerceAtMost(2000L)
 
-        _analysisState.update { it.copy(isAnalyzing = true, isFullGameSweep = true, sweepProgress = 0f) }
+        val baseTree = if (st.moveTree.isNotEmpty()) {
+            st.moveTree
+        } else {
+            PgnTreeUtils.buildLinearTree(st.game.initialFen, st.game.moves)
+        }
+        val baseMoves = st.game.moves.toMutableList()
+        _analysisState.update {
+            it.copy(
+                isAnalyzing = true,
+                isFullGameSweep = true,
+                sweepProgress = 0f,
+                moveTree = baseTree
+            )
+        }
         sweepJob = viewModelScope.launch {
             val session = getOrCreateSession(engineProfile)
             val board = ChessBoard()
             board.loadFen(st.game.initialFen)
-            val updated = st.game.moves.toMutableList()
+            val updated = baseMoves.toMutableList()
+            var liveTree = baseTree
 
-            var prevEvalWhite = 20 // slight starting white advantage
+            var prevEvalWhite = 20
             for (idx in updated.indices) {
                 if (!_analysisState.value.isFullGameSweep) break
                 val rec = updated[idx]
@@ -1334,7 +1512,17 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                     onLog = { d, m -> logConsole(engineProfile.name, d, m) }
                 )
                 val bestUci = resBefore.bestMoveUci
-                val bestEvalWhite = resBefore.lines.firstOrNull()?.scoreCpWhite ?: prevEvalWhite
+                val bestInfo = resBefore.lines.firstOrNull()
+                val bestEvalWhite = bestInfo?.scoreCpWhite ?: prevEvalWhite
+                if (idx == 0 && bestInfo != null) {
+                    _analysisState.update {
+                        it.copy(
+                            rootEvalCpWhite = bestInfo.scoreCpWhite,
+                            rootMateWhite = bestInfo.mateInWhite,
+                            rootDepth = bestInfo.depth.takeIf { d -> d > 0 }
+                        )
+                    }
+                }
 
                 board.makeMove(rec.move)
                 val afterRes = session.search(
@@ -1345,8 +1533,10 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                     onInfo = {},
                     onLog = { d, m -> logConsole(engineProfile.name, d, m) }
                 )
-                val evalAfterWhite = afterRes.lines.firstOrNull()?.scoreCpWhite ?: bestEvalWhite
-                val mateAfter = afterRes.lines.firstOrNull()?.mateInWhite
+                val afterInfo = afterRes.lines.firstOrNull()
+                val evalAfterWhite = afterInfo?.scoreCpWhite ?: bestEvalWhite
+                val mateAfter = afterInfo?.mateInWhite
+                val depthAfter = afterInfo?.depth?.takeIf { it > 0 }
 
                 val cpLoss = if (sideBeforeMove == PieceColor.WHITE) {
                     (bestEvalWhite - evalAfterWhite).coerceAtLeast(0)
@@ -1358,19 +1548,37 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     MoveClassification.fromCpLoss(cpLoss)
                 }
+                val mappedNag = listOfNotNull(PgnTreeUtils.classificationToNag(classification))
 
                 updated[idx] = rec.copy(
                     evalCpWhite = evalAfterWhite,
                     mateWhite = mateAfter,
+                    depth = depthAfter,
                     classification = classification,
                     bestMoveUci = bestUci,
-                    cpLoss = cpLoss
+                    cpLoss = cpLoss,
+                    nags = if (rec.nags.isNotEmpty()) rec.nags else mappedNag
                 )
+                if (rec.nodeId.isNotBlank()) {
+                    liveTree = PgnTreeUtils.updateNode(liveTree, rec.nodeId) { node ->
+                        node.copy(
+                            evalCpWhite = evalAfterWhite,
+                            mateWhite = mateAfter,
+                            depth = depthAfter,
+                            classification = classification,
+                            bestMoveUci = bestUci,
+                            cpLoss = cpLoss,
+                            nags = if (node.nags.isNotEmpty()) node.nags else mappedNag
+                        )
+                    }
+                }
                 prevEvalWhite = evalAfterWhite
 
                 _analysisState.update {
                     it.copy(
                         game = it.game.copy(moves = updated.toList()),
+                        moveTree = liveTree,
+                        mainLineMoves = PgnTreeUtils.extractMainLine(liveTree).map { n -> n.toMoveRecord() },
                         sweepProgress = (idx + 1f) / updated.size.toFloat()
                     )
                 }
@@ -1378,7 +1586,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             _analysisState.update {
                 it.copy(isAnalyzing = false, isFullGameSweep = false, sweepProgress = 1f)
             }
-            _bannerMessage.value = "Análisis completo finalizado (${updated.size} jugadas)."
+            _bannerMessage.value = "Análisis completo finalizado (${updated.size} jugadas valoradas). Pulsa Guardar para exportarlo."
         }
     }
     // endregion
@@ -1387,7 +1595,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     fun importPgnFromUri(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
         try {
             val (_, reportedSize) = largePgnRepo.resolveDisplayNameAndSize(uri)
-            val isLargeOrUnknown = reportedSize < 0L || reportedSize >= 512L * 1024L
+            val isLargeOrUnknown = reportedSize < 0L || reportedSize >= 2L * 1024L * 1024L
             if (isLargeOrUnknown) {
                 indexLargePgnUri(uri)
                 return@launch
@@ -1400,6 +1608,72 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             importPgnText(content)
         } catch (e: Exception) {
             _bannerMessage.value = "Error leyendo PGN: ${e.message}"
+        }
+    }
+
+    /**
+     * Opens a small/medium PGN file (up to ~50 MB) specifically for reading/analysis with full
+     * variations, comments, NAGs and [%eval] annotations — leaving the engine OFF.
+     */
+    fun openSmallPgnForReading(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        try {
+            val (displayName, reportedSize) = largePgnRepo.resolveDisplayNameAndSize(uri)
+            if (reportedSize < 0L || reportedSize > 5L * 1024L * 1024L) {
+                // Index safely on disk (supports up to 50MB+) and immediately open game #1 annotated
+                withContext(Dispatchers.Main) { _isIndexingPgn.value = true; _pgnIndexProgress.value = "Abriendo PGN para lectura..." }
+                val info = largePgnRepo.importFromUri(uri) { bytesRead, totalBytes, gamesFound ->
+                    val frac = if (totalBytes > 0L) (bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                    _pgnIndexFraction.value = frac
+                    _pgnIndexProgress.value = "Indexando lectura · $gamesFound partidas"
+                }
+                _largeDatabases.value = largePgnRepo.listDatabases()
+                _activeLargeDb.value = info
+                _activeLargeDbPageOffset.value = 0
+                _pgnSearchQuery.value = ""
+                _activeLargeDbPage.value = largePgnRepo.readSummariesPage(info, 0, LARGE_PGN_PAGE_SIZE)
+                val firstRaw = largePgnRepo.readGameRaw(info, 0)
+                val firstParsed = firstRaw?.let { PgnParser.parseAnnotatedSingle(it) }
+                withContext(Dispatchers.Main) {
+                    _isIndexingPgn.value = false
+                    _pgnIndexProgress.value = null
+                    _pgnIndexFraction.value = 0f
+                    if (firstParsed != null) {
+                        _activeLargeDbGameIndex.value = 0
+                        stopAnalysis()
+                        loadParsedGameIntoAnalysis(firstParsed, startAtEnd = false, prefix = "Lectura '$displayName' #1")
+                        _activeTab.value = AppTab.ANALYSIS
+                    } else {
+                        _bannerMessage.value = "Base indexada (${info.gameCount} partidas)."
+                    }
+                }
+                return@launch
+            }
+
+            val content = app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                ?: run {
+                    _bannerMessage.value = "No se pudo leer el archivo PGN."
+                    return@launch
+                }
+            val parsedGames = PgnParser.parseMultiple(content, parseAnnotations = true)
+            if (parsedGames.isEmpty()) {
+                _bannerMessage.value = "No se encontraron partidas válidas en el archivo PGN."
+                return@launch
+            }
+            // Save up to 25 games from small files into the Room library so user keeps them
+            parsedGames.take(25).forEach { repository.savePgnGame(it) }
+            val first = parsedGames.first()
+            withContext(Dispatchers.Main) {
+                stopAnalysis()
+                loadParsedGameIntoAnalysis(first, startAtEnd = false, prefix = "Lectura PGN")
+                _activeTab.value = AppTab.ANALYSIS
+                if (parsedGames.size > 1) {
+                    _bannerMessage.value = "Abierta partida 1/${parsedGames.size} en modo lectura (con variantes y comentarios)."
+                }
+            }
+        } catch (e: Exception) {
+            _isIndexingPgn.value = false
+            _pgnIndexProgress.value = null
+            _bannerMessage.value = "Error abriendo PGN de lectura: ${e.message}"
         }
     }
 
@@ -1526,12 +1800,15 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             _bannerMessage.value = "No se pudo leer la partida #${safeIdx + 1}."
             return@launch
         }
-        val parsed = PgnParser.parseSingle(raw)
+        val parsed = if (targetTab == AppTab.ANALYSIS) {
+            PgnParser.parseAnnotatedSingle(raw)
+        } else {
+            PgnParser.parseSingle(raw)
+        }
         if (parsed == null) {
             _bannerMessage.value = "Partida #${safeIdx + 1} sin jugadas ni cabecera válida."
             return@launch
         }
-        // PGN Master style: open at start position (ply 0) so the user can step through or play immediately
         val session = buildGameSessionFromPgn(parsed, startAtEnd = false)
         withContext(Dispatchers.Main) {
             _activeLargeDbGameIndex.value = safeIdx
@@ -1553,12 +1830,13 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
 
         var loadedParsed: ParsedPgnGame? = null
         var chosenIdx: Int? = null
-        // Retry up to 4 times in case a single record in a messy file is malformed
         for (attempt in 0 until 4) {
             val candidate = largePgnRepo.findRandomMatchingIndex(db, filter, if (attempt == 0) prev else chosenIdx)
             if (candidate == null) break
             val raw = largePgnRepo.readGameRaw(db, candidate)
-            val parsed = raw?.let { PgnParser.parseSingle(it) }
+            val parsed = raw?.let {
+                if (dest == AppTab.ANALYSIS) PgnParser.parseAnnotatedSingle(it) else PgnParser.parseSingle(it)
+            }
             if (parsed != null) {
                 loadedParsed = parsed
                 chosenIdx = candidate
@@ -1601,6 +1879,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                     playerRemainingSec = limit
                 )
                 resetAndStartPlayerTimer()
+                _bannerMessage.value = "$prefix · ${parsed.white} vs ${parsed.black} (${parsed.sanMoves.size} m. jug.)"
             }
             AppTab.ARENA -> {
                 stopArenaMatch()
@@ -1613,26 +1892,68 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                         statusBanner = "$prefix: ${parsed.white} vs ${parsed.black}"
                     )
                 }
+                _bannerMessage.value = "$prefix · ${parsed.white} vs ${parsed.black} (${parsed.sanMoves.size} m. jug.)"
             }
             AppTab.ANALYSIS -> {
                 stopAnalysis()
-                _analysisState.update {
-                    it.copy(
-                        game = session,
-                        lines = emptyList(),
-                        mainLineMoves = session.moves,
-                        branchFromPly = null
-                    )
-                }
+                val openAtStart = settings.value.pgnReaderMode || parsed.hasAnnotations || session.currentPly == 0
+                loadParsedGameIntoAnalysis(parsed, startAtEnd = !openAtStart, prefix = prefix)
             }
             else -> Unit
         }
         _activeTab.value = targetTab
-        _bannerMessage.value = "$prefix · ${parsed.white} vs ${parsed.black} (${parsed.sanMoves.size} m. jug.)"
+    }
+
+    private fun loadParsedGameIntoAnalysis(
+        parsed: ParsedPgnGame,
+        startAtEnd: Boolean,
+        prefix: String
+    ) {
+        val tree = parsed.moveTree.ifEmpty {
+            val linearSession = buildGameSessionFromPgn(parsed, startAtEnd = true)
+            PgnTreeUtils.buildLinearTree(linearSession.initialFen, linearSession.moves)
+        }
+        val mainNodes = PgnTreeUtils.extractMainLine(tree)
+        val mainRecords = mainNodes.map { it.toMoveRecord() }
+        val targetPly = if (startAtEnd) mainRecords.size else 0
+        val board = ChessBoard()
+        if (!board.loadFen(parsed.initialFen)) board.reset()
+        val normInitialFen = board.toFen()
+        mainNodes.take(targetPly).forEach { board.makeMove(it.move) }
+        val targetNodeId = mainNodes.getOrNull(targetPly - 1)?.id
+        val stats = PgnTreeUtils.computeStats(tree)
+
+        _analysisState.update {
+            it.copy(
+                game = GameSessionState(
+                    initialFen = normInitialFen,
+                    snapshot = board.snapshot(mainNodes.getOrNull(targetPly - 1)?.move),
+                    moves = mainRecords,
+                    currentPly = targetPly,
+                    title = "${parsed.white} vs ${parsed.black}"
+                ),
+                lines = emptyList(),
+                mainLineMoves = mainRecords,
+                branchFromPly = null,
+                moveTree = tree,
+                currentNodeId = targetNodeId,
+                rootComment = parsed.rootComment,
+                rootEvalCpWhite = parsed.rootEvalCpWhite,
+                rootMateWhite = parsed.rootMateWhite,
+                rootDepth = parsed.rootDepth
+            )
+        }
+        val extra = buildList {
+            if (stats.variationCount > 0) add("${stats.variationCount} var.")
+            if (stats.commentCount > 0) add("${stats.commentCount} com.")
+            if (stats.evalCount > 0) add("${stats.evalCount} eval.")
+        }
+        val extraStr = if (extra.isNotEmpty()) " · ${extra.joinToString(", ")}" else ""
+        _bannerMessage.value = "$prefix · ${parsed.white} vs ${parsed.black} (${mainRecords.size} m. jug.$extraStr)"
     }
 
     fun importPgnText(rawText: String) = viewModelScope.launch(Dispatchers.IO) {
-        val games = PgnParser.parseMultiple(rawText)
+        val games = PgnParser.parseMultiple(rawText, parseAnnotations = true)
         if (games.isEmpty()) {
             _bannerMessage.value = "No se encontraron partidas válidas en el texto PGN."
             return@launch
@@ -1648,9 +1969,61 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     fun deletePgnGame(id: Long) = viewModelScope.launch { repository.deletePgnGame(id) }
 
     fun loadPgnIntoMode(entity: SavedPgnEntity, targetTab: AppTab) {
-        val parsed = PgnParser.parseSingle(entity.rawPgn) ?: return
-        val session = buildGameSessionFromPgn(parsed, startAtEnd = true)
+        val parsed = if (targetTab == AppTab.ANALYSIS) {
+            PgnParser.parseAnnotatedSingle(entity.rawPgn)
+        } else {
+            PgnParser.parseSingle(entity.rawPgn)
+        } ?: return
+        val session = buildGameSessionFromPgn(parsed, startAtEnd = targetTab != AppTab.ANALYSIS && !settings.value.pgnReaderMode)
         dispatchSessionToTab(session, parsed, targetTab, "Cargada '${parsed.event}'")
+    }
+
+    /**
+     * Exports all saved PGN library games and/or all UCI duel history records into a single .pgn file
+     * so users can load their own games as a database for random position training.
+     */
+    fun exportPgnBundleToUri(uri: Uri, includeLibrary: Boolean, includeMatches: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        try {
+            val blocks = mutableListOf<String>()
+            var libCount = 0
+            var matchCount = 0
+            if (includeLibrary) {
+                val allSaved = repository.getAllPgnGames()
+                for (g in allSaved) {
+                    if (g.rawPgn.isNotBlank()) {
+                        blocks.add(g.rawPgn.trim())
+                        libCount++
+                    }
+                }
+            }
+            if (includeMatches) {
+                val allMatches = repository.getAllMatchRecords()
+                for (m in allMatches) {
+                    if (m.rawPgn.isNotBlank()) {
+                        blocks.add(m.rawPgn.trim())
+                        matchCount++
+                    }
+                }
+            }
+            if (blocks.isEmpty()) {
+                _bannerMessage.value = "No hay partidas guardadas para exportar."
+                return@launch
+            }
+            val payload = blocks.joinToString("\n\n") + "\n"
+            val out = app.contentResolver.openOutputStream(uri)
+            if (out == null) {
+                _bannerMessage.value = "No se pudo crear el archivo PGN en esa ubicación."
+                return@launch
+            }
+            out.bufferedWriter(Charsets.UTF_8).use { it.write(payload) }
+            val parts = buildList {
+                if (libCount > 0) add("$libCount biblioteca")
+                if (matchCount > 0) add("$matchCount duelos")
+            }
+            _bannerMessage.value = "Exportadas ${blocks.size} partidas a PGN (${parts.joinToString(" + ")})."
+        } catch (e: Exception) {
+            _bannerMessage.value = "Error exportando historial PGN: ${e.message}"
+        }
     }
 
     private fun buildGameSessionFromPgn(parsed: ParsedPgnGame, startAtEnd: Boolean = true): GameSessionState {
@@ -1658,15 +2031,22 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         if (!board.loadFen(parsed.initialFen)) board.reset()
         val initialFen = board.toFen()
         val startSnapshot = board.snapshot()
-        val records = mutableListOf<MoveRecord>()
-        for (uci in parsed.uciMoves) {
-            val mv = board.moveFromUci(uci) ?: break
-            val san = board.toSan(mv)
-            board.makeMove(mv)
-            records.add(MoveRecord(mv, san, mv.toUci(), board.toFen()))
+        val mainNodes = PgnTreeUtils.extractMainLine(parsed.moveTree)
+        val records = if (mainNodes.isNotEmpty()) {
+            mainNodes.map { it.toMoveRecord() }
+        } else {
+            val tmp = mutableListOf<MoveRecord>()
+            for (uci in parsed.uciMoves) {
+                val mv = board.moveFromUci(uci) ?: break
+                val san = board.toSan(mv)
+                board.makeMove(mv)
+                tmp.add(MoveRecord(mv, san, mv.toUci(), board.toFen()))
+            }
+            tmp
         }
         val targetPly = if (startAtEnd) records.size else 0
-        val targetSnapshot = if (startAtEnd) board.snapshot(records.lastOrNull()?.move) else startSnapshot
+        val targetBoard = rebuildBoard(initialFen, records.take(targetPly))
+        val targetSnapshot = if (startAtEnd) targetBoard.snapshot(records.lastOrNull()?.move) else startSnapshot
         return GameSessionState(
             initialFen = initialFen,
             snapshot = targetSnapshot,
@@ -1976,10 +2356,16 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     session.moves
                 }
+                val tree = PgnTreeUtils.buildLinearTree(session.initialFen, mainMoves)
+                val treeMain = PgnTreeUtils.extractMainLine(tree)
+                val mainRecords = if (treeMain.isNotEmpty()) treeMain.map { it.toMoveRecord() } else mainMoves
+                val restoredNodeId = treeMain.getOrNull(session.currentPly - 1)?.id
                 _analysisState.value = AnalysisModeUiState(
-                    game = session,
-                    mainLineMoves = mainMoves,
-                    branchFromPly = saved.branchFromPly?.takeIf { it <= mainMoves.size }
+                    game = session.copy(moves = mainRecords.take(session.moves.size).ifEmpty { session.moves }),
+                    mainLineMoves = mainRecords,
+                    branchFromPly = saved.branchFromPly?.takeIf { it <= mainRecords.size },
+                    moveTree = tree,
+                    currentNodeId = restoredNodeId
                 )
                 _activeTab.value = AppTab.ANALYSIS
                 _bannerMessage.value = "Análisis recuperado automáticamente (${session.moves.size} m. jug.)."

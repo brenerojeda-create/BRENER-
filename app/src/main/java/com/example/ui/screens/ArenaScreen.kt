@@ -17,9 +17,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -33,6 +37,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -101,6 +106,7 @@ fun ArenaScreen(
     onLoadFen: (String) -> Unit,
     onSaveMatchToLibrary: (MatchRecordEntity) -> Unit,
     onAnalyzeMatch: (MatchRecordEntity) -> Unit,
+    onExportMatchesPgn: (Uri) -> Unit = {},
     activeLargeDb: LargePgnDatabaseInfo? = null,
     activeLargeDbIndex: Int? = null,
     activeFilterSummary: String = "",
@@ -110,6 +116,11 @@ fun ArenaScreen(
     val boardTheme = LocalBoardTheme.current
     var showFenDialog by remember { mutableStateOf(false) }
     var selectedMatch by remember { mutableStateOf<MatchRecordEntity?>(null) }
+    val exportMatchesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/x-chess-pgn")
+    ) { uri ->
+        if (uri != null) onExportMatchesPgn(uri)
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -343,21 +354,37 @@ fun ArenaScreen(
 
             // Recent match results (tap to inspect/copy/share/analyze PGN)
             if (recentMatches.isNotEmpty()) {
+                val dateStamp = remember {
+                    java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Historial de duelos recientes",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = TextSecondary
-                    )
-                    Text(
-                        text = "Toca para ver PGN",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = boardTheme.accentColor
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Historial de duelos recientes",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = "Toca una partida para ver su PGN",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = boardTheme.accentColor
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { exportMatchesLauncher.launch("neonchess_duelos_$dateStamp.pgn") },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("arena_export_all_duels_btn")
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = "Exportar duelos a PGN", tint = NeonAmber, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Todo .pgn", color = NeonAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
                 recentMatches.take(8).forEach { rec ->
                     Surface(
