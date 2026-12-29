@@ -21,6 +21,7 @@ import com.example.chess.PieceColor
 import com.example.chess.PieceType
 import com.example.chess.squareIndex
 import com.example.data.ActiveSessionRecovery
+import com.example.data.AnalysisTargetSide
 import com.example.data.LargePgnDatabaseInfo
 import com.example.data.LargePgnRepository
 import com.example.data.LargePgnSummary
@@ -29,6 +30,7 @@ import com.example.data.PieceMaterialFilter
 import com.example.data.RecoverySnapshot
 import com.example.data.SavedPgnEntity
 import com.example.data.UserSettings
+import kotlin.math.abs
 import kotlin.random.Random
 import com.example.engine.BuiltinChessEngine
 import com.example.engine.ChessEngineSession
@@ -118,7 +120,13 @@ data class AnalysisModeUiState(
     val rootComment: String = "",
     val rootEvalCpWhite: Int? = null,
     val rootMateWhite: Int? = null,
-    val rootDepth: Int? = null
+    val rootDepth: Int? = null,
+    val isAutoplaying: Boolean = false,
+    val autoplayBanner: String? = null,
+    val autoplayArrow: Pair<Int, Int>? = null,
+    val autoplayIsVariation: Boolean = false,
+    val whitePlayerName: String = "Blancas",
+    val blackPlayerName: String = "Rojas"
 )
 
 class ChessViewModel(application: Application) : AndroidViewModel(application) {
@@ -223,6 +231,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     private var arenaJob: Job? = null
     private var analysisJob: Job? = null
     private var sweepJob: Job? = null
+    private var autoplayJob: Job? = null
 
     val currentAmbientTrack: StateFlow<AmbientTrack> = sound.currentTrack
 
@@ -271,6 +280,9 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             cancelPlayerTimer()
         } else if (prev != AppTab.PLAY && tab == AppTab.PLAY) {
             maybeResumePlayerTimer()
+        }
+        if (prev == AppTab.ANALYSIS && tab != AppTab.ANALYSIS) {
+            stopAutoplay()
         }
     }
 
@@ -396,6 +408,28 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             "Modo lectura PGN desactivado."
         }
+    }
+    fun setAlwaysShowBestMove(enabled: Boolean) = viewModelScope.launch {
+        preferences.setAlwaysShowBestMove(enabled)
+        _bannerMessage.value = if (enabled) {
+            "Estudio profundo ON: se mostrará el mejor movimiento incluso en jugadas buenas/excelentes."
+        } else {
+            "Modo estudio normal: sugerencias desde +1.0 peón de diferencia."
+        }
+    }
+    fun setAutoplayDelayMs(ms: Int) = viewModelScope.launch {
+        preferences.setAutoplayDelayMs(ms)
+    }
+    fun setAnalysisTargetSide(sideId: String) = viewModelScope.launch {
+        val side = AnalysisTargetSide.fromId(sideId)
+        preferences.setAnalysisTargetSide(side.id)
+        val detail = when (side) {
+            AnalysisTargetSide.AUTO -> "Auto (detecta a Brenerjog)"
+            AnalysisTargetSide.WHITE -> "Solo Blancas"
+            AnalysisTargetSide.BLACK -> "Solo Rojas"
+            AnalysisTargetSide.BOTH -> "Ambos bandos"
+        }
+        _bannerMessage.value = "Análisis PGN Full: $detail."
     }
     // endregion
 
@@ -807,6 +841,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             _bannerMessage.value = "FEN inválido."
             return
         }
+        stopAutoplay()
         stopAnalysis()
         val normalized = board.toFen()
         _analysisState.update {
@@ -824,7 +859,9 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 rootComment = "",
                 rootEvalCpWhite = null,
                 rootMateWhite = null,
-                rootDepth = null
+                rootDepth = null,
+                whitePlayerName = "Blancas",
+                blackPlayerName = "Rojas"
             )
         }
         _bannerMessage.value = "FEN cargado en Análisis."
@@ -1104,6 +1141,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     fun startAnalysis() {
         val engineProfile = if (_analysisState.value.selectedEngineSlot == 1) primaryEngine() else secondaryEngine()
         if (engineProfile == null) return
+        stopAutoplay()
         analysisJob?.cancel()
         sweepJob?.cancel()
 
@@ -1187,6 +1225,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAnalysisSquareTapped(sq: Int) {
+        stopAutoplay()
         val st = _analysisState.value
         val board = rebuildBoard(st.game.initialFen, st.game.moves.take(st.game.currentPly))
         val sel = st.game.selectedSquare
@@ -1212,6 +1251,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAnalysisMoveDrag(fromSq: Int, toSq: Int) {
+        stopAutoplay()
         val st = _analysisState.value
         val board = rebuildBoard(st.game.initialFen, st.game.moves.take(st.game.currentPly))
         val mv = board.legalMovesFrom(fromSq).firstOrNull { it.to == toSq && (it.promotion == null || it.promotion == PieceType.QUEEN) }
@@ -1285,6 +1325,11 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectAnalysisNode(nodeId: String?) {
+        stopAutoplay()
+        selectAnalysisNodeInternal(nodeId)
+    }
+
+    private fun selectAnalysisNodeInternal(nodeId: String?) {
         val st = _analysisState.value
         val wasAnalyzing = st.isAnalyzing
         if (wasAnalyzing && !st.isFullGameSweep) stopAnalysis()
@@ -1447,6 +1492,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectAnalysisPly(ply: Int) {
+        stopAutoplay()
         val wasAnalyzing = _analysisState.value.isAnalyzing
         if (wasAnalyzing && !_analysisState.value.isFullGameSweep) stopAnalysis()
         val st = _analysisState.value
@@ -1467,6 +1513,55 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         if (wasAnalyzing && !_analysisState.value.isFullGameSweep) startAnalysis()
     }
 
+    private fun resolveAnalysisTargetColor(whiteName: String, blackName: String): PieceColor? {
+        return when (AnalysisTargetSide.fromId(settings.value.analysisTargetSide)) {
+            AnalysisTargetSide.WHITE -> PieceColor.WHITE
+            AnalysisTargetSide.BLACK -> PieceColor.BLACK
+            AnalysisTargetSide.BOTH -> null
+            AnalysisTargetSide.AUTO -> {
+                val wIsMe = whiteName.contains("brenerjog", ignoreCase = true)
+                val bIsMe = blackName.contains("brenerjog", ignoreCase = true)
+                when {
+                    wIsMe && !bIsMe -> PieceColor.WHITE
+                    bIsMe && !wIsMe -> PieceColor.BLACK
+                    else -> null
+                }
+            }
+        }
+    }
+
+    private fun isBetterLineFor(candidate: EngineInfoLine, current: EngineInfoLine, side: PieceColor): Boolean {
+        val cMate = candidate.mateInWhite
+        val bMate = current.mateInWhite
+        if (cMate != null || bMate != null) {
+            fun mateScore(m: Int?): Int = when {
+                m == null -> 0
+                m > 0 -> 100_000 - m
+                else -> -100_000 - m
+            }
+            return if (side == PieceColor.WHITE) mateScore(cMate) > mateScore(bMate)
+            else mateScore(cMate) < mateScore(bMate)
+        }
+        return if (side == PieceColor.WHITE) candidate.scoreCpWhite > current.scoreCpWhite
+        else candidate.scoreCpWhite < current.scoreCpWhite
+    }
+
+    private fun pickBestEngineLine(lines: List<EngineInfoLine>, side: PieceColor): EngineInfoLine? {
+        if (lines.isEmpty()) return null
+        var best = lines.first()
+        for (line in lines.drop(1)) {
+            if (isBetterLineFor(line, best, side)) best = line
+        }
+        return best
+    }
+
+    private fun appendAnalysisNote(existing: String, note: String): String {
+        val clean = existing.trim()
+        if (clean.isEmpty()) return note
+        if (clean.contains(note)) return clean
+        return "$clean | $note"
+    }
+
     fun analyzeFullPgnGame() {
         val st = _analysisState.value
         if (st.game.moves.isEmpty()) {
@@ -1474,8 +1569,11 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val engineProfile = (if (st.selectedEngineSlot == 1) primaryEngine() else secondaryEngine()) ?: return
+        stopAutoplay()
         stopAnalysis()
         val perMoveMs = (settings.value.analysisMoveTimeSec.coerceIn(1, 6) * 400L).coerceAtMost(2000L)
+        val alwaysShowBest = settings.value.alwaysShowBestMove
+        val targetColor = resolveAnalysisTargetColor(st.whitePlayerName, st.blackPlayerName)
 
         val baseTree = if (st.moveTree.isNotEmpty()) {
             st.moveTree
@@ -1494,61 +1592,253 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         sweepJob = viewModelScope.launch {
             val session = getOrCreateSession(engineProfile)
             val board = ChessBoard()
-            board.loadFen(st.game.initialFen)
+            if (!board.loadFen(st.game.initialFen)) board.reset()
             val updated = baseMoves.toMutableList()
             var liveTree = baseTree
-
             var prevEvalWhite = 20
+            var completedNaturally = true
+            var deepLineCount = 0
+            var singleSuggestionCount = 0
+            var bestCount = 0
+
             for (idx in updated.indices) {
-                if (!_analysisState.value.isFullGameSweep) break
+                if (!_analysisState.value.isFullGameSweep) {
+                    completedNaturally = false
+                    break
+                }
                 val rec = updated[idx]
+                val fenBeforeMove = board.toFen()
                 val sideBeforeMove = board.sideToMove
+                val isTargetTurn = targetColor == null || sideBeforeMove == targetColor
+
+                if (!isTargetTurn) {
+                    // Opponent move when analyzing strictly Brenerjog/selected side: keep graph eval synced fast.
+                    board.makeMove(rec.move)
+                    val oppRes = session.search(
+                        fen = board.toFen(),
+                        moveTimeMs = (perMoveMs * 0.5f).toLong().coerceAtLeast(250L),
+                        multiPv = 1,
+                        infinite = false,
+                        onInfo = { lines -> _analysisState.update { cur -> cur.copy(lines = lines) } },
+                        onLog = { d, m -> logConsole(engineProfile.name, d, m) }
+                    )
+                    val oppInfo = oppRes.lines.firstOrNull()
+                    val evalAfterWhite = oppInfo?.scoreCpWhite ?: prevEvalWhite
+                    val mateAfter = oppInfo?.mateInWhite
+                    val depthAfter = oppInfo?.depth?.takeIf { it > 0 }
+                    updated[idx] = rec.copy(
+                        evalCpWhite = evalAfterWhite,
+                        mateWhite = mateAfter,
+                        depth = depthAfter
+                    )
+                    if (rec.nodeId.isNotBlank()) {
+                        liveTree = PgnTreeUtils.updateNode(liveTree, rec.nodeId) { node ->
+                            node.copy(
+                                evalCpWhite = evalAfterWhite,
+                                mateWhite = mateAfter,
+                                depth = depthAfter
+                            )
+                        }
+                    }
+                    prevEvalWhite = evalAfterWhite
+                    _analysisState.update {
+                        it.copy(
+                            game = it.game.copy(moves = updated.toList()),
+                            moveTree = liveTree,
+                            mainLineMoves = PgnTreeUtils.extractMainLine(liveTree).map { n -> n.toMoveRecord() },
+                            sweepProgress = (idx + 1f) / updated.size.toFloat()
+                        )
+                    }
+                    continue
+                }
+
+                // Target side move: evaluate with MultiPV=3 to recognize tied best moves!
                 val resBefore = session.search(
-                    fen = board.toFen(),
+                    fen = fenBeforeMove,
                     moveTimeMs = perMoveMs,
-                    multiPv = 1,
+                    multiPv = 3,
                     infinite = false,
-                    onInfo = { lines -> _analysisState.value = _analysisState.value.copy(lines = lines) },
+                    onInfo = { lines -> _analysisState.update { cur -> cur.copy(lines = lines) } },
                     onLog = { d, m -> logConsole(engineProfile.name, d, m) }
                 )
-                val bestUci = resBefore.bestMoveUci
-                val bestInfo = resBefore.lines.firstOrNull()
+                val bestInfo = pickBestEngineLine(resBefore.lines, sideBeforeMove)
+                val bestUci = bestInfo?.pvUci?.firstOrNull() ?: resBefore.bestMoveUci
                 val bestEvalWhite = bestInfo?.scoreCpWhite ?: prevEvalWhite
+                val bestMateWhite = bestInfo?.mateInWhite
+                val bestDepth = bestInfo?.depth?.takeIf { it > 0 }
+
                 if (idx == 0 && bestInfo != null) {
                     _analysisState.update {
                         it.copy(
-                            rootEvalCpWhite = bestInfo.scoreCpWhite,
-                            rootMateWhite = bestInfo.mateInWhite,
-                            rootDepth = bestInfo.depth.takeIf { d -> d > 0 }
+                            rootEvalCpWhite = bestEvalWhite,
+                            rootMateWhite = bestMateWhite,
+                            rootDepth = bestDepth
                         )
                     }
                 }
 
-                board.makeMove(rec.move)
-                val afterRes = session.search(
-                    fen = board.toFen(),
-                    moveTimeMs = (perMoveMs * 0.65f).toLong().coerceAtLeast(350L),
-                    multiPv = 1,
-                    infinite = false,
-                    onInfo = {},
-                    onLog = { d, m -> logConsole(engineProfile.name, d, m) }
-                )
-                val afterInfo = afterRes.lines.firstOrNull()
-                val evalAfterWhite = afterInfo?.scoreCpWhite ?: bestEvalWhite
-                val mateAfter = afterInfo?.mateInWhite
-                val depthAfter = afterInfo?.depth?.takeIf { it > 0 }
+                // Tied best moves: PV1 + any PV2/PV3 with equal mate or within 5 cp of PV1.
+                val tiedBestUcis = mutableSetOf<String>()
+                if (!bestUci.isNullOrBlank()) tiedBestUcis.add(bestUci)
+                if (!resBefore.bestMoveUci.isNullOrBlank() && bestInfo == null) tiedBestUcis.add(resBefore.bestMoveUci)
+                for (line in resBefore.lines) {
+                    val firstUci = line.pvUci.firstOrNull() ?: continue
+                    val isTie = when {
+                        bestMateWhite != null -> line.mateInWhite == bestMateWhite
+                        line.mateInWhite != null -> false
+                        else -> abs(line.scoreCpWhite - bestEvalWhite) <= 5
+                    }
+                    if (isTie) tiedBestUcis.add(firstUci)
+                }
 
-                val cpLoss = if (sideBeforeMove == PieceColor.WHITE) {
+                val isTiedBest = rec.uci in tiedBestUcis
+                val matchingBestLine = resBefore.lines.firstOrNull { it.pvUci.firstOrNull() == rec.uci }
+
+                board.makeMove(rec.move)
+                val evalAfterWhite: Int
+                val mateAfter: Int?
+                val depthAfter: Int?
+                if (isTiedBest && matchingBestLine != null) {
+                    evalAfterWhite = matchingBestLine.scoreCpWhite
+                    mateAfter = matchingBestLine.mateInWhite
+                    depthAfter = matchingBestLine.depth.takeIf { it > 0 }
+                } else {
+                    val afterRes = session.search(
+                        fen = board.toFen(),
+                        moveTimeMs = (perMoveMs * 0.65f).toLong().coerceAtLeast(350L),
+                        multiPv = 1,
+                        infinite = false,
+                        onInfo = {},
+                        onLog = { d, m -> logConsole(engineProfile.name, d, m) }
+                    )
+                    val afterInfo = afterRes.lines.firstOrNull()
+                    evalAfterWhite = afterInfo?.scoreCpWhite ?: bestEvalWhite
+                    mateAfter = afterInfo?.mateInWhite
+                    depthAfter = afterInfo?.depth?.takeIf { it > 0 }
+                }
+
+                val rawCpLoss = if (sideBeforeMove == PieceColor.WHITE) {
                     (bestEvalWhite - evalAfterWhite).coerceAtLeast(0)
                 } else {
                     (evalAfterWhite - bestEvalWhite).coerceAtLeast(0)
                 }
-                val classification = if (bestUci == rec.uci) {
+                val lostForcedMate = when (sideBeforeMove) {
+                    PieceColor.WHITE -> (bestMateWhite != null && bestMateWhite > 0 && (mateAfter == null || mateAfter <= 0)) ||
+                        (mateAfter != null && mateAfter < 0 && (bestMateWhite == null || bestMateWhite >= 0))
+                    PieceColor.BLACK -> (bestMateWhite != null && bestMateWhite < 0 && (mateAfter == null || mateAfter >= 0)) ||
+                        (mateAfter != null && mateAfter > 0 && (bestMateWhite == null || bestMateWhite <= 0))
+                }
+                val cpLoss = if (isTiedBest) 0 else if (lostForcedMate) maxOf(rawCpLoss, 500) else rawCpLoss
+
+                val classification = if (isTiedBest || cpLoss <= 0) {
                     MoveClassification.BEST
                 } else {
                     MoveClassification.fromCpLoss(cpLoss)
                 }
+                if (classification == MoveClassification.BEST) bestCount++
+
                 val mappedNag = listOfNotNull(PgnTreeUtils.classificationToNag(classification))
+                var updatedComment = rec.comment
+
+                // Suggestion variation attachment based on Brenerjog's rules
+                if (!isTiedBest && classification != MoveClassification.BEST && !bestUci.isNullOrBlank() && rec.nodeId.isNotBlank()) {
+                    val tempSanBoard = ChessBoard()
+                    val bestSan = if (tempSanBoard.loadFen(fenBeforeMove)) {
+                        tempSanBoard.moveFromUci(bestUci)?.let { tempSanBoard.toSan(it) } ?: bestUci
+                    } else bestUci
+                    val bestEvalShort = PgnTreeUtils.formatEvalShort(bestEvalWhite, bestMateWhite).orEmpty()
+                    val evalTag = if (bestEvalShort.isNotEmpty()) " ($bestEvalShort)" else ""
+
+                    if (cpLoss >= 150) {
+                        // 7 full turns deep (14 plies) recommended line!
+                        val lineMoves = mutableListOf<String>()
+                        val seedMoves = bestInfo?.pvUci?.filter { it.length >= 4 }.orEmpty()
+                        if (seedMoves.isNotEmpty()) lineMoves.addAll(seedMoves) else lineMoves.add(bestUci)
+
+                        val rolloutBoard = ChessBoard()
+                        val validLine = mutableListOf<String>()
+                        if (rolloutBoard.loadFen(fenBeforeMove)) {
+                            for (uci in lineMoves) {
+                                if (validLine.size >= 14) break
+                                val mv = rolloutBoard.moveFromUci(uci) ?: break
+                                rolloutBoard.makeMove(mv)
+                                validLine.add(mv.toUci())
+                            }
+                            while (validLine.size < 14 && !rolloutBoard.snapshot().status.isOver && _analysisState.value.isFullGameSweep) {
+                                val extRes = session.search(
+                                    fen = rolloutBoard.toFen(),
+                                    moveTimeMs = (perMoveMs / 2).coerceAtLeast(220L),
+                                    multiPv = 1,
+                                    infinite = false,
+                                    onInfo = {},
+                                    onLog = { d, m -> logConsole(engineProfile.name, d, m) }
+                                )
+                                val extMoves = extRes.lines.firstOrNull()?.pvUci?.filter { it.length >= 4 }
+                                    ?.ifEmpty { null }
+                                    ?: listOfNotNull(extRes.bestMoveUci)
+                                if (extMoves.isEmpty()) break
+                                var added = 0
+                                for (uci in extMoves) {
+                                    if (validLine.size >= 14) break
+                                    val mv = rolloutBoard.moveFromUci(uci) ?: break
+                                    rolloutBoard.makeMove(mv)
+                                    validLine.add(mv.toUci())
+                                    added++
+                                }
+                                if (added == 0) break
+                            }
+                        }
+                        val headComment = "Línea recomendada (7 turnos): $bestSan$evalTag"
+                        val variationHead = PgnTreeUtils.buildVariationChain(
+                            fenBefore = fenBeforeMove,
+                            uciMoves = validLine.ifEmpty { listOf(bestUci) },
+                            headComment = headComment,
+                            headEvalCpWhite = bestEvalWhite,
+                            headMateWhite = bestMateWhite,
+                            headDepth = bestDepth,
+                            maxPlies = 14
+                        )
+                        if (variationHead != null) {
+                            liveTree = PgnTreeUtils.attachSiblingVariation(liveTree, rec.nodeId, variationHead)
+                            updatedComment = appendAnalysisNote(updatedComment, "Mejor: $bestSan$evalTag (línea 7t)")
+                            deepLineCount++
+                        }
+                    } else if (cpLoss in 100 until 150) {
+                        // 1.0 to <1.5 pawn difference: save 1st recommended move only.
+                        val headComment = "Sugerencia: $bestSan$evalTag"
+                        val variationHead = PgnTreeUtils.buildVariationChain(
+                            fenBefore = fenBeforeMove,
+                            uciMoves = listOf(bestUci),
+                            headComment = headComment,
+                            headEvalCpWhite = bestEvalWhite,
+                            headMateWhite = bestMateWhite,
+                            headDepth = bestDepth,
+                            maxPlies = 1
+                        )
+                        if (variationHead != null) {
+                            liveTree = PgnTreeUtils.attachSiblingVariation(liveTree, rec.nodeId, variationHead)
+                            updatedComment = appendAnalysisNote(updatedComment, "Sug: $bestSan$evalTag")
+                            singleSuggestionCount++
+                        }
+                    } else if (alwaysShowBest) {
+                        // Deep single-game study mode: show best move even on Good/Excellent moves.
+                        val headComment = "Mejor: $bestSan$evalTag"
+                        val variationHead = PgnTreeUtils.buildVariationChain(
+                            fenBefore = fenBeforeMove,
+                            uciMoves = listOf(bestUci),
+                            headComment = headComment,
+                            headEvalCpWhite = bestEvalWhite,
+                            headMateWhite = bestMateWhite,
+                            headDepth = bestDepth,
+                            maxPlies = 1
+                        )
+                        if (variationHead != null) {
+                            liveTree = PgnTreeUtils.attachSiblingVariation(liveTree, rec.nodeId, variationHead)
+                            updatedComment = appendAnalysisNote(updatedComment, "Mejor: $bestSan$evalTag")
+                            singleSuggestionCount++
+                        }
+                    }
+                }
 
                 updated[idx] = rec.copy(
                     evalCpWhite = evalAfterWhite,
@@ -1557,6 +1847,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                     classification = classification,
                     bestMoveUci = bestUci,
                     cpLoss = cpLoss,
+                    comment = updatedComment,
                     nags = if (rec.nags.isNotEmpty()) rec.nags else mappedNag
                 )
                 if (rec.nodeId.isNotBlank()) {
@@ -1568,6 +1859,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                             classification = classification,
                             bestMoveUci = bestUci,
                             cpLoss = cpLoss,
+                            comment = updatedComment,
                             nags = if (node.nags.isNotEmpty()) node.nags else mappedNag
                         )
                     }
@@ -1584,11 +1876,184 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             _analysisState.update {
-                it.copy(isAnalyzing = false, isFullGameSweep = false, sweepProgress = 1f)
+                it.copy(isAnalyzing = false, isFullGameSweep = false, sweepProgress = if (completedNaturally) 1f else it.sweepProgress)
             }
-            _bannerMessage.value = "Análisis completo finalizado (${updated.size} jugadas valoradas). Pulsa Guardar para exportarlo."
+            if (completedNaturally) {
+                val sideLabel = when (targetColor) {
+                    PieceColor.WHITE -> "Blancas"
+                    PieceColor.BLACK -> "Rojas"
+                    null -> "ambos bandos"
+                }
+                _bannerMessage.value = "Análisis ($sideLabel): $bestCount mejor · $singleSuggestionCount sug. · $deepLineCount líneas 7t. Iniciando TV..."
+                if (liveTree.isNotEmpty()) {
+                    startAutoplay(fromStart = true)
+                }
+            }
         }
     }
+
+    // region TV-Style PGN Autoplay
+    private data class AutoplayStep(
+        val nodeId: String?,
+        val banner: String,
+        val isVariation: Boolean,
+        val isReturn: Boolean,
+        val arrow: Pair<Int, Int>?,
+        val delayFactor: Float
+    )
+
+    private fun formatMoveHeader(node: PgnMoveNode): String {
+        val num = if (node.isWhiteMove) "${node.fullMoveNumber}." else "${node.fullMoveNumber}..."
+        return "$num ${node.san}"
+    }
+
+    private fun buildAutoplayPlaylist(moveTree: List<PgnMoveNode>): List<AutoplayStep> {
+        if (moveTree.isEmpty()) return emptyList()
+        val steps = mutableListOf<AutoplayStep>()
+        var siblings = moveTree
+        while (siblings.isNotEmpty()) {
+            val main = siblings.first()
+            val clsSuffix = main.classification?.let { " ${it.glyph}" }.orEmpty()
+            val evalStr = main.formatEvalShort()?.let { " [$it]" }.orEmpty()
+            steps.add(
+                AutoplayStep(
+                    nodeId = main.id,
+                    banner = "Principal · ${formatMoveHeader(main)}$clsSuffix$evalStr",
+                    isVariation = false,
+                    isReturn = false,
+                    arrow = main.move.from to main.move.to,
+                    delayFactor = 1.0f
+                )
+            )
+            val variations = siblings.drop(1)
+            for (varHead in variations) {
+                var cur: PgnMoveNode? = varHead
+                var count = 0
+                val isDeep = varHead.comment.contains("7 turnos", ignoreCase = true)
+                while (cur != null && count < 30) {
+                    val vEval = cur.formatEvalShort()?.let { " [$it]" }.orEmpty()
+                    val prefix = when {
+                        count == 0 && isDeep -> "Línea 7t"
+                        count == 0 -> "Sugerencia"
+                        isDeep -> "Línea 7t"
+                        else -> "Variante"
+                    }
+                    val hasNext = cur.children.isNotEmpty() && count < 29
+                    steps.add(
+                        AutoplayStep(
+                            nodeId = cur.id,
+                            banner = "$prefix · ${formatMoveHeader(cur)}$vEval",
+                            isVariation = true,
+                            isReturn = false,
+                            arrow = cur.move.from to cur.move.to,
+                            delayFactor = if (hasNext) 1.0f else 1.25f
+                        )
+                    )
+                    cur = cur.children.firstOrNull()
+                    count++
+                }
+                // Return to the main line move cleanly before continuing
+                steps.add(
+                    AutoplayStep(
+                        nodeId = main.id,
+                        banner = "↩ Volviendo · ${formatMoveHeader(main)}$evalStr",
+                        isVariation = false,
+                        isReturn = true,
+                        arrow = main.move.from to main.move.to,
+                        delayFactor = 0.85f
+                    )
+                )
+            }
+            siblings = main.children
+        }
+        return steps
+    }
+
+    fun toggleAutoplay() {
+        if (_analysisState.value.isAutoplaying) stopAutoplay() else startAutoplay(fromStart = false)
+    }
+
+    fun startAutoplay(fromStart: Boolean = false) {
+        val st = _analysisState.value
+        val ensuredTree = if (st.moveTree.isNotEmpty()) {
+            st.moveTree
+        } else if (st.game.moves.isNotEmpty()) {
+            PgnTreeUtils.buildLinearTree(st.game.initialFen, st.game.moves)
+        } else {
+            _bannerMessage.value = "Carga o juega una partida para iniciar Autoplay TV."
+            return
+        }
+        if (ensuredTree.isEmpty()) return
+        stopAutoplay()
+        if (st.isAnalyzing) stopAnalysis()
+        val playlist = buildAutoplayPlaylist(ensuredTree)
+        if (playlist.isEmpty()) return
+
+        val startIdx = if (fromStart) {
+            0
+        } else {
+            val curId = st.currentNodeId
+            val foundIdx = if (curId != null) playlist.indexOfFirst { it.nodeId == curId && !it.isReturn } else -1
+            if (foundIdx in 0 until playlist.lastIndex) foundIdx + 1 else 0
+        }
+
+        _analysisState.update {
+            it.copy(
+                moveTree = ensuredTree,
+                isAutoplaying = true,
+                autoplayBanner = "Modo TV iniciado...",
+                autoplayArrow = null,
+                autoplayIsVariation = false
+            )
+        }
+
+        autoplayJob = viewModelScope.launch {
+            for (i in startIdx until playlist.size) {
+                val step = playlist[i]
+                selectAnalysisNodeInternal(step.nodeId)
+                val movedRecord = _analysisState.value.game.moves.lastOrNull()
+                if (!step.isReturn && movedRecord != null) {
+                    val snapStatus = _analysisState.value.game.snapshot.status
+                    playSoundForMove(movedRecord.move, snapStatus)
+                }
+                _analysisState.update {
+                    it.copy(
+                        isAutoplaying = true,
+                        autoplayBanner = step.banner,
+                        autoplayArrow = step.arrow,
+                        autoplayIsVariation = step.isVariation
+                    )
+                }
+                val baseMs = settings.value.autoplayDelayMs.coerceIn(500, 4000)
+                delay((baseMs * step.delayFactor).toLong().coerceAtLeast(250L))
+            }
+            _analysisState.update {
+                it.copy(
+                    isAutoplaying = false,
+                    autoplayBanner = null,
+                    autoplayArrow = null,
+                    autoplayIsVariation = false
+                )
+            }
+            _bannerMessage.value = "Autoplay TV finalizado."
+        }
+    }
+
+    fun stopAutoplay() {
+        autoplayJob?.cancel()
+        autoplayJob = null
+        if (_analysisState.value.isAutoplaying || _analysisState.value.autoplayBanner != null) {
+            _analysisState.update {
+                it.copy(
+                    isAutoplaying = false,
+                    autoplayBanner = null,
+                    autoplayArrow = null,
+                    autoplayIsVariation = false
+                )
+            }
+        }
+    }
+    // endregion
     // endregion
 
     // region PGN Import & Dispatch (Small Room Library + Large 50MB+ Indexed DB)
@@ -1909,6 +2374,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         startAtEnd: Boolean,
         prefix: String
     ) {
+        stopAutoplay()
         val tree = parsed.moveTree.ifEmpty {
             val linearSession = buildGameSessionFromPgn(parsed, startAtEnd = true)
             PgnTreeUtils.buildLinearTree(linearSession.initialFen, linearSession.moves)
@@ -1922,6 +2388,8 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         mainNodes.take(targetPly).forEach { board.makeMove(it.move) }
         val targetNodeId = mainNodes.getOrNull(targetPly - 1)?.id
         val stats = PgnTreeUtils.computeStats(tree)
+        val isBrenerBlack = parsed.black.contains("brenerjog", ignoreCase = true) &&
+            !parsed.white.contains("brenerjog", ignoreCase = true)
 
         _analysisState.update {
             it.copy(
@@ -1930,6 +2398,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                     snapshot = board.snapshot(mainNodes.getOrNull(targetPly - 1)?.move),
                     moves = mainRecords,
                     currentPly = targetPly,
+                    flipped = isBrenerBlack,
                     title = "${parsed.white} vs ${parsed.black}"
                 ),
                 lines = emptyList(),
@@ -1940,7 +2409,9 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 rootComment = parsed.rootComment,
                 rootEvalCpWhite = parsed.rootEvalCpWhite,
                 rootMateWhite = parsed.rootMateWhite,
-                rootDepth = parsed.rootDepth
+                rootDepth = parsed.rootDepth,
+                whitePlayerName = parsed.white,
+                blackPlayerName = parsed.black
             )
         }
         val extra = buildList {
@@ -1949,7 +2420,13 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             if (stats.evalCount > 0) add("${stats.evalCount} eval.")
         }
         val extraStr = if (extra.isNotEmpty()) " · ${extra.joinToString(", ")}" else ""
-        _bannerMessage.value = "$prefix · ${parsed.white} vs ${parsed.black} (${mainRecords.size} m. jug.$extraStr)"
+        val povHint = when {
+            isBrenerBlack -> " · Vista: Brenerjog (Rojas)"
+            parsed.white.contains("brenerjog", ignoreCase = true) &&
+                !parsed.black.contains("brenerjog", ignoreCase = true) -> " · Vista: Brenerjog (Blancas)"
+            else -> ""
+        }
+        _bannerMessage.value = "$prefix · ${parsed.white} vs ${parsed.black} (${mainRecords.size} m. jug.$extraStr)$povHint"
     }
 
     fun importPgnText(rawText: String) = viewModelScope.launch(Dispatchers.IO) {
@@ -2406,6 +2883,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         saveActiveSessionNow(force = true)
         autosaveJob?.cancel()
+        stopAutoplay()
         cancelPlayerTimer()
         sound.setForeground(false)
         sessionCache.values.forEach { it.shutdown() }

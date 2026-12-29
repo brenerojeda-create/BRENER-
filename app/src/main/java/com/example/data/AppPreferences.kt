@@ -12,6 +12,18 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "neon_chess_prefs")
 
+enum class AnalysisTargetSide(val id: String, val label: String) {
+    AUTO("AUTO", "Auto"),
+    WHITE("WHITE", "Blancas"),
+    BLACK("BLACK", "Rojas"),
+    BOTH("BOTH", "Ambos");
+
+    companion object {
+        fun fromId(id: String): AnalysisTargetSide =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: AUTO
+    }
+}
+
 data class UserSettings(
     val boardThemeId: String = "celeste",
     val neonIntensity: Float = 0.85f,
@@ -30,7 +42,10 @@ data class UserSettings(
     val primaryEngineId: String = "builtin_pro",
     val secondaryEngineId: String = "builtin_tactical",
     val analysisEngineSlot: Int = 1,
-    val pgnReaderMode: Boolean = false
+    val pgnReaderMode: Boolean = false,
+    val alwaysShowBestMove: Boolean = false,
+    val autoplayDelayMs: Int = 1200,
+    val analysisTargetSide: String = "AUTO"
 )
 
 class AppPreferences(private val context: Context) {
@@ -53,6 +68,9 @@ class AppPreferences(private val context: Context) {
         val SECONDARY_ENGINE = stringPreferencesKey("secondary_engine_id")
         val ANALYSIS_SLOT = intPreferencesKey("analysis_engine_slot")
         val PGN_READER_MODE = booleanPreferencesKey("pgn_reader_mode")
+        val ALWAYS_SHOW_BEST = booleanPreferencesKey("always_show_best_move")
+        val AUTOPLAY_DELAY_MS = intPreferencesKey("autoplay_delay_ms")
+        val ANALYSIS_TARGET_SIDE = stringPreferencesKey("analysis_target_side")
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -74,7 +92,10 @@ class AppPreferences(private val context: Context) {
             primaryEngineId = prefs[Keys.PRIMARY_ENGINE] ?: "builtin_pro",
             secondaryEngineId = prefs[Keys.SECONDARY_ENGINE] ?: "builtin_tactical",
             analysisEngineSlot = prefs[Keys.ANALYSIS_SLOT] ?: 1,
-            pgnReaderMode = prefs[Keys.PGN_READER_MODE] ?: false
+            pgnReaderMode = prefs[Keys.PGN_READER_MODE] ?: false,
+            alwaysShowBestMove = prefs[Keys.ALWAYS_SHOW_BEST] ?: false,
+            autoplayDelayMs = prefs[Keys.AUTOPLAY_DELAY_MS] ?: 1200,
+            analysisTargetSide = prefs[Keys.ANALYSIS_TARGET_SIDE] ?: "AUTO"
         )
     }
 
@@ -96,4 +117,7 @@ class AppPreferences(private val context: Context) {
     suspend fun setSecondaryEngine(id: String) = context.dataStore.edit { it[Keys.SECONDARY_ENGINE] = id }
     suspend fun setAnalysisEngineSlot(slot: Int) = context.dataStore.edit { it[Keys.ANALYSIS_SLOT] = slot.coerceIn(1, 2) }
     suspend fun setPgnReaderMode(enabled: Boolean) = context.dataStore.edit { it[Keys.PGN_READER_MODE] = enabled }
+    suspend fun setAlwaysShowBestMove(enabled: Boolean) = context.dataStore.edit { it[Keys.ALWAYS_SHOW_BEST] = enabled }
+    suspend fun setAutoplayDelayMs(ms: Int) = context.dataStore.edit { it[Keys.AUTOPLAY_DELAY_MS] = ms.coerceIn(500, 4000) }
+    suspend fun setAnalysisTargetSide(sideId: String) = context.dataStore.edit { it[Keys.ANALYSIS_TARGET_SIDE] = sideId }
 }

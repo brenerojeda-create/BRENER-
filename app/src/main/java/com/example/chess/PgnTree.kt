@@ -304,6 +304,83 @@ object PgnTreeUtils {
     }
 
     /**
+     * Converts a sequence of UCI moves starting from [fenBefore] into a nested linear [PgnMoveNode] chain
+     * (used to store 1-move suggestions or 7-full-turn / 14-ply recommended lines as PGN variations).
+     */
+    fun buildVariationChain(
+        fenBefore: String,
+        uciMoves: List<String>,
+        headComment: String,
+        headEvalCpWhite: Int? = null,
+        headMateWhite: Int? = null,
+        headDepth: Int? = null,
+        maxPlies: Int = 14
+    ): PgnMoveNode? {
+        if (uciMoves.isEmpty()) return null
+        val board = ChessBoard()
+        if (!board.loadFen(fenBefore)) return null
+        val built = mutableListOf<PgnMoveNode>()
+        for (rawUci in uciMoves.take(maxPlies)) {
+            val mv = board.moveFromUci(rawUci) ?: break
+            val curFenBefore = board.toFen()
+            val isWhite = board.sideToMove == PieceColor.WHITE
+            val fullMove = board.fullMoveNumber
+            val san = board.toSan(mv)
+            board.makeMove(mv)
+            val curFenAfter = board.toFen()
+            val isHead = built.isEmpty()
+            built.add(
+                PgnMoveNode(
+                    id = newNodeId(),
+                    move = mv,
+                    san = san,
+                    uci = mv.toUci(),
+                    fenBefore = curFenBefore,
+                    fenAfter = curFenAfter,
+                    isWhiteMove = isWhite,
+                    fullMoveNumber = fullMove,
+                    comment = if (isHead) headComment else "",
+                    evalCpWhite = if (isHead) headEvalCpWhite else null,
+                    mateWhite = if (isHead) headMateWhite else null,
+                    depth = if (isHead) headDepth else null
+                )
+            )
+        }
+        if (built.isEmpty()) return null
+        var chain: PgnMoveNode = built.last()
+        for (i in built.lastIndex - 1 downTo 0) {
+            chain = built[i].copy(children = listOf(chain))
+        }
+        return chain
+    }
+
+    /**
+     * Attaches [variationHead] as a sibling variation alongside the node with [targetSiblingId].
+     * Replaces any existing sibling with the same starting UCI so re-running analysis never creates duplicates.
+     */
+    fun attachSiblingVariation(
+        roots: List<PgnMoveNode>,
+        targetSiblingId: String,
+        variationHead: PgnMoveNode
+    ): List<PgnMoveNode> {
+        fun attachInList(list: List<PgnMoveNode>): List<PgnMoveNode> {
+            val hasTarget = list.any { it.id == targetSiblingId }
+            if (hasTarget) {
+                val filtered = list.filterNot { it.id != targetSiblingId && it.uci == variationHead.uci }
+                return filtered + variationHead
+            }
+            return list.map { node ->
+                if (node.children.isEmpty()) node
+                else {
+                    val updated = attachInList(node.children)
+                    if (updated === node.children) node else node.copy(children = updated)
+                }
+            }
+        }
+        return attachInList(roots)
+    }
+
+    /**
      * Builds a simple linear tree from a list of [MoveRecord]s (used when migrating or recovering linear sessions).
      */
     fun buildLinearTree(initialFen: String, moves: List<MoveRecord>): List<PgnMoveNode> {

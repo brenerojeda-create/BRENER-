@@ -387,6 +387,8 @@ fun NeonChessRoot(
                         onLoadFen = vm::loadFenIntoAnalysis,
                         onReturnToMainLine = vm::returnToMainLine,
                         onSaveAnalysisPgn = vm::saveCurrentAnalysisToPgn,
+                        onToggleAutoplay = vm::toggleAutoplay,
+                        onSelectTargetSide = vm::setAnalysisTargetSide,
                         activeLargeDb = activeLargeDb,
                         activeLargeDbIndex = activeLargeDbGameIndex,
                         activeFilterSummary = activeFilterSummary,
@@ -457,6 +459,9 @@ fun NeonChessRoot(
                 onHapticsToggle = vm::setHapticsEnabled,
                 onPgnReaderToggle = vm::setPgnReaderMode,
                 onOpenPgnForReading = vm::openSmallPgnForReading,
+                onAlwaysShowBestToggle = vm::setAlwaysShowBestMove,
+                onAutoplayDelayChange = vm::setAutoplayDelayMs,
+                onAnalysisTargetSideSelect = vm::setAnalysisTargetSide,
                 onDismiss = { showAppearanceDialog = false }
             )
         }

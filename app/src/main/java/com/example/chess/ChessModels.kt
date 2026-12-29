@@ -103,10 +103,10 @@ enum class MoveClassification(val label: String, val glyph: String, val maxCpLos
 
     companion object {
         fun fromCpLoss(cpLoss: Int): MoveClassification = when {
-            cpLoss <= 10 -> BEST
-            cpLoss <= 30 -> EXCELLENT
-            cpLoss <= 65 -> GOOD
-            cpLoss <= 130 -> INACCURACY
+            cpLoss <= 0 -> BEST
+            cpLoss < 30 -> EXCELLENT
+            cpLoss <= 100 -> GOOD
+            cpLoss < 150 -> INACCURACY
             cpLoss <= 260 -> MISTAKE
             else -> BLUNDER
         }

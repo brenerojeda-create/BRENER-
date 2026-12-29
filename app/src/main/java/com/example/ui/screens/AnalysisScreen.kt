@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.FirstPage
 import androidx.compose.material.icons.filled.LastPage
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapVert
@@ -106,6 +107,8 @@ fun AnalysisScreen(
     onLoadFen: (String) -> Unit,
     onReturnToMainLine: () -> Unit,
     onSaveAnalysisPgn: () -> Unit,
+    onToggleAutoplay: () -> Unit = {},
+    onSelectTargetSide: (String) -> Unit = {},
     activeLargeDb: LargePgnDatabaseInfo? = null,
     activeLargeDbIndex: Int? = null,
     activeFilterSummary: String = "",
@@ -121,9 +124,21 @@ fun AnalysisScreen(
         if (uri != null) onOpenPgnForReading(uri)
     }
 
-    val pvArrows = remember(state.lines) {
+    val pvArrows = remember(state.lines, state.autoplayArrow, state.autoplayIsVariation) {
+        val base = if (state.autoplayArrow != null) {
+            listOf(
+                BoardArrow(
+                    fromSq = state.autoplayArrow.first,
+                    toSq = state.autoplayArrow.second,
+                    color = if (state.autoplayIsVariation) NeonAmber else NeonEmerald,
+                    widthFactor = 0.145f
+                )
+            )
+        } else {
+            emptyList()
+        }
         val colors = listOf(NeonEmerald, NeonCyan, NeonViolet)
-        state.lines.take(3).mapIndexedNotNull { idx, line ->
+        val engineArrows = state.lines.take(3).mapIndexedNotNull { idx, line ->
             val first = line.pvUci.firstOrNull() ?: return@mapIndexedNotNull null
             if (first.length < 4) return@mapIndexedNotNull null
             val from = algebraicToSquare(first.substring(0, 2))
@@ -132,6 +147,7 @@ fun AnalysisScreen(
                 BoardArrow(from, to, colors.getOrElse(idx) { NeonCyan }, widthFactor = if (idx == 0) 0.14f else 0.095f)
             } else null
         }
+        base + engineArrows
     }
 
     val topLine = state.lines.firstOrNull()
@@ -202,6 +218,53 @@ fun AnalysisScreen(
                 onMoveDrag = onMoveDrag,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            // Compact TV Autoplay strip directly below the board (keeps board full-size)
+            if (state.isAutoplaying && !state.autoplayBanner.isNullOrBlank()) {
+                val tvColor = if (state.autoplayIsVariation) NeonAmber else NeonEmerald
+                Surface(
+                    color = tvColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.2.dp, tvColor.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LiveTv,
+                            contentDescription = "Autoplay TV",
+                            tint = tvColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = state.autoplayBanner,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = tvColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "Parar",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = TextPrimary,
+                            modifier = Modifier
+                                .clickable(onClick = onToggleAutoplay)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
 
             // Full Game Analysis Sweep Progress
             if (state.isFullGameSweep) {
@@ -378,7 +441,7 @@ fun AnalysisScreen(
                 )
             }
 
-            // Annotated PGN Tree Viewer (variations, comments, evals, NAGs, reader mode)
+            // Annotated PGN Tree Viewer (variations, comments, evals, NAGs, reader mode, TV autoplay)
             AnnotatedPgnTreePanel(
                 moveTree = state.moveTree,
                 currentNodeId = state.currentNodeId,
@@ -390,7 +453,16 @@ fun AnalysisScreen(
                 isEngineRunning = state.isAnalyzing,
                 onSelectNode = onSelectNode,
                 onOpenPgnForReading = { readerPgnPicker.launch(arrayOf("*/*")) },
-                onUpdateCurrentComment = onUpdateComment
+                onUpdateCurrentComment = onUpdateComment,
+                isAutoplaying = state.isAutoplaying,
+                autoplayBanner = state.autoplayBanner,
+                autoplayIsVariation = state.autoplayIsVariation,
+                autoplayDelayMs = settings.autoplayDelayMs,
+                analysisTargetSide = settings.analysisTargetSide,
+                whitePlayerName = state.whitePlayerName,
+                blackPlayerName = state.blackPlayerName,
+                onToggleAutoplay = onToggleAutoplay,
+                onSelectTargetSide = onSelectTargetSide
             )
 
             // Time control (default 6s configurable) + MultiPV selector

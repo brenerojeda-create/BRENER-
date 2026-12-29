@@ -78,6 +78,7 @@ import com.example.R
 import com.example.chess.ChessBoard
 import com.example.chess.MoveClassification
 import com.example.chess.MoveRecord
+import com.example.data.AnalysisTargetSide
 import com.example.data.LargePgnDatabaseInfo
 import com.example.data.MatchRecordEntity
 import com.example.data.UserSettings
@@ -101,6 +102,7 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.tanh
 
 @Composable
@@ -548,6 +550,9 @@ fun AppearanceSettingsDialog(
     onHapticsToggle: (Boolean) -> Unit,
     onPgnReaderToggle: (Boolean) -> Unit,
     onOpenPgnForReading: (android.net.Uri) -> Unit,
+    onAlwaysShowBestToggle: (Boolean) -> Unit,
+    onAutoplayDelayChange: (Int) -> Unit,
+    onAnalysisTargetSideSelect: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val activeTheme = LocalBoardTheme.current
@@ -755,6 +760,80 @@ fun AppearanceSettingsDialog(
                             color = TextSecondary
                         )
                         ToggleRow("Solo lectura (variantes y com.)", settings.pgnReaderMode, onPgnReaderToggle)
+                        ToggleRow("Mostrar siempre el mejor movimiento", settings.alwaysShowBestMove, onAlwaysShowBestToggle)
+                        Text(
+                            text = "Si se activa, muestra la mejor jugada incluso en movimientos buenos o excelentes.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Velocidad Autoplay TV", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                                Text(
+                                    text = "%.1fs / mov".format(settings.autoplayDelayMs / 1000.0),
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    color = NeonEmerald
+                                )
+                            }
+                            Slider(
+                                value = (settings.autoplayDelayMs / 1000f).coerceIn(0.5f, 4.0f),
+                                onValueChange = { onAutoplayDelayChange((it * 1000f).roundToInt()) },
+                                valueRange = 0.5f..4.0f,
+                                steps = 34,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = NeonEmerald,
+                                    activeTrackColor = NeonEmerald
+                                ),
+                                modifier = Modifier.testTag("settings_autoplay_speed_slider")
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Bando a analizar (PGN Full)", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                            Text(
+                                text = "Auto detecta a Brenerjog en el PGN.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                AnalysisTargetSide.entries.forEach { side ->
+                                    val selected = AnalysisTargetSide.fromId(settings.analysisTargetSide) == side
+                                    Surface(
+                                        color = if (selected) activeTheme.accentColor.copy(alpha = 0.22f) else Obsidian850,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .border(
+                                                width = if (selected) 1.5.dp else 1.dp,
+                                                color = if (selected) activeTheme.accentColor else Obsidian700,
+                                                shape = RoundedCornerShape(8.dp)
+                                            )
+                                            .clickable { onAnalysisTargetSideSelect(side.id) }
+                                            .testTag("settings_target_side_${side.id.lowercase()}")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 2.dp)) {
+                                            Text(
+                                                text = side.label,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (selected) activeTheme.accentColor else TextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         OutlinedButton(
                             onClick = { readerPgnPicker.launch(arrayOf("*/*")) },
                             shape = RoundedCornerShape(8.dp),

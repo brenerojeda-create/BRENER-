@@ -20,7 +20,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.PersonSearch
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.chess.PgnMoveNode
 import com.example.chess.PgnTreeUtils
+import com.example.data.AnalysisTargetSide
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalBoardTheme
 import com.example.ui.theme.NeonAmber
@@ -79,6 +83,15 @@ fun AnnotatedPgnTreePanel(
     onSelectNode: (String?) -> Unit,
     onOpenPgnForReading: () -> Unit,
     onUpdateCurrentComment: (String) -> Unit,
+    isAutoplaying: Boolean = false,
+    autoplayBanner: String? = null,
+    autoplayIsVariation: Boolean = false,
+    autoplayDelayMs: Int = 1200,
+    analysisTargetSide: String = "AUTO",
+    whitePlayerName: String = "Blancas",
+    blackPlayerName: String = "Rojas",
+    onToggleAutoplay: () -> Unit = {},
+    onSelectTargetSide: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val accent = LocalBoardTheme.current.accentColor
@@ -149,9 +162,88 @@ fun AnnotatedPgnTreePanel(
                         }
                     }
                 }
+                val currentSide = remember(analysisTargetSide) { AnalysisTargetSide.fromId(analysisTargetSide) }
+                val nextSide = remember(currentSide) {
+                    val vals = AnalysisTargetSide.entries
+                    vals[(currentSide.ordinal + 1) % vals.size]
+                }
+                val sideChipLabel = remember(currentSide, whitePlayerName, blackPlayerName) {
+                    if (currentSide == AnalysisTargetSide.AUTO) {
+                        val wMe = whitePlayerName.contains("brenerjog", ignoreCase = true)
+                        val bMe = blackPlayerName.contains("brenerjog", ignoreCase = true)
+                        when {
+                            wMe && !bMe -> "Brenerjog (B)"
+                            bMe && !wMe -> "Brenerjog (R)"
+                            else -> "Auto"
+                        }
+                    } else {
+                        currentSide.label
+                    }
+                }
+                Surface(
+                    color = if (currentSide == AnalysisTargetSide.AUTO) accent.copy(alpha = 0.14f) else Obsidian800,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .border(1.dp, if (currentSide == AnalysisTargetSide.AUTO) accent.copy(alpha = 0.55f) else Obsidian700, RoundedCornerShape(8.dp))
+                        .clickable { onSelectTargetSide(nextSide.id) }
+                        .testTag("analysis_target_side_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PersonSearch,
+                            contentDescription = "Bando a analizar",
+                            tint = if (currentSide == AnalysisTargetSide.AUTO) accent else TextSecondary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = sideChipLabel,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (currentSide == AnalysisTargetSide.AUTO) accent else TextPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
 
-            // Action row: open small PGN to read + edit comment on current move
+            // TV Autoplay live indicator inside the tree panel
+            if (isAutoplaying && !autoplayBanner.isNullOrBlank()) {
+                val tvColor = if (autoplayIsVariation) NeonAmber else NeonEmerald
+                Surface(
+                    color = tvColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, tvColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.LiveTv, contentDescription = null, tint = tvColor, modifier = Modifier.size(15.dp))
+                        Text(
+                            text = autoplayBanner,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = tvColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // Action row: open small PGN to read + TV Autoplay + edit comment on current move
+            val tvSpeedLabel = remember(autoplayDelayMs) { "%.1fs".format(autoplayDelayMs / 1000.0) }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -159,25 +251,54 @@ fun AnnotatedPgnTreePanel(
                 OutlinedButton(
                     onClick = onOpenPgnForReading,
                     shape = RoundedCornerShape(8.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.05f)
                         .height(48.dp)
                         .testTag("analysis_open_pgn_reader_btn")
                 ) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = null, tint = NeonEmerald, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Abrir PGN lectura", color = NeonEmerald, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, tint = NeonEmerald, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Abrir PGN", color = NeonEmerald, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Button(
+                    onClick = onToggleAutoplay,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isAutoplaying) NeonCrimson else NeonViolet,
+                        contentColor = if (isAutoplaying) Color.White else Obsidian950
+                    ),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier
+                        .weight(0.95f)
+                        .height(48.dp)
+                        .testTag("analysis_autoplay_tv_btn")
+                ) {
+                    Icon(
+                        imageVector = if (isAutoplaying) Icons.Default.Stop else Icons.Default.LiveTv,
+                        contentDescription = if (isAutoplaying) "Detener TV" else "Iniciar Autoplay TV",
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (isAutoplaying) "Parar" else "TV $tvSpeedLabel",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 OutlinedButton(
                     onClick = { showCommentDialog = true },
                     shape = RoundedCornerShape(8.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
                     modifier = Modifier
-                        .weight(0.85f)
+                        .weight(0.9f)
                         .height(48.dp)
                         .testTag("analysis_comment_btn")
                 ) {
-                    Icon(Icons.Default.EditNote, contentDescription = null, tint = NeonAmber, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.Default.EditNote, contentDescription = null, tint = NeonAmber, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(3.dp))
                     Text("Comentar", color = NeonAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
