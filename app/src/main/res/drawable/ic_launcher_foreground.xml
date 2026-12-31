@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/neon_chess_gemini_icon"
+        android:drawable="@drawable/neon_chess_dual_icon"
         android:gravity="center" />
 </layer-list>
