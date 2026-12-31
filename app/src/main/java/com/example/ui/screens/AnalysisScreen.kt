@@ -109,6 +109,7 @@ fun AnalysisScreen(
     onSaveAnalysisPgn: () -> Unit,
     onToggleAutoplay: () -> Unit = {},
     onSelectTargetSide: (String) -> Unit = {},
+    onTogglePieceVoices: () -> Unit = {},
     activeLargeDb: LargePgnDatabaseInfo? = null,
     activeLargeDbIndex: Int? = null,
     activeFilterSummary: String = "",
@@ -462,7 +463,9 @@ fun AnalysisScreen(
                 whitePlayerName = state.whitePlayerName,
                 blackPlayerName = state.blackPlayerName,
                 onToggleAutoplay = onToggleAutoplay,
-                onSelectTargetSide = onSelectTargetSide
+                onSelectTargetSide = onSelectTargetSide,
+                pieceVoicesEnabled = settings.pieceVoicesEnabled,
+                onTogglePieceVoices = onTogglePieceVoices
             )
 
             // Time control (default 6s configurable) + MultiPV selector

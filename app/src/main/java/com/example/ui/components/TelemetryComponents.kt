@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
@@ -75,9 +76,11 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import com.example.R
+import com.example.audio.VoiceTeamFilter
 import com.example.chess.ChessBoard
 import com.example.chess.MoveClassification
 import com.example.chess.MoveRecord
+import com.example.chess.PieceType
 import com.example.data.AnalysisTargetSide
 import com.example.data.LargePgnDatabaseInfo
 import com.example.data.MatchRecordEntity
@@ -553,6 +556,11 @@ fun AppearanceSettingsDialog(
     onAlwaysShowBestToggle: (Boolean) -> Unit,
     onAutoplayDelayChange: (Int) -> Unit,
     onAnalysisTargetSideSelect: (String) -> Unit,
+    onPieceVoicesToggle: (Boolean) -> Unit,
+    onVoiceTeamFilterSelect: (String) -> Unit,
+    onVoiceEngineSideSelect: (String) -> Unit,
+    onPreviewPieceVoice: (PieceType) -> Unit,
+    hasCustomRawVoiceClips: Boolean,
     onDismiss: () -> Unit
 ) {
     val activeTheme = LocalBoardTheme.current
@@ -740,6 +748,154 @@ fun AppearanceSettingsDialog(
                 ToggleRow("Vibración háptica", settings.hapticsEnabled, onHapticsToggle)
                 ToggleRow("Coordenadas (a-h, 1-8)", settings.showCoordinates, onCoordinatesToggle)
                 ToggleRow("Indicadores de jugadas legales", settings.showLegalDots, onLegalDotsToggle)
+
+                Spacer(Modifier.height(4.dp))
+                // Epic Piece Voices Settings Card
+                Surface(
+                    color = Obsidian800,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, NeonViolet.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.RecordVoiceOver,
+                                contentDescription = null,
+                                tint = NeonViolet,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Voces Épicas de Piezas",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = NeonViolet
+                            )
+                        }
+                        ToggleRow("Activar voces de película/anime", settings.pieceVoicesEnabled, onPieceVoicesToggle)
+                        Text(
+                            text = "Mismos perfiles épicos para claras y rojas. Jugar siempre suena tu lado; en Duelo UCI y PGN/Autoplay elige el filtro:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            VoiceTeamFilter.entries.forEach { filter ->
+                                val selected = VoiceTeamFilter.fromId(settings.voiceTeamFilter) == filter
+                                Surface(
+                                    color = if (selected) NeonViolet.copy(alpha = 0.24f) else Obsidian850,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .border(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) NeonViolet else Obsidian700,
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { onVoiceTeamFilterSelect(filter.id) }
+                                        .testTag("settings_voice_filter_${filter.id.lowercase()}")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 2.dp)) {
+                                        Text(
+                                            text = filter.label,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) NeonViolet else TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (VoiceTeamFilter.fromId(settings.voiceTeamFilter) != VoiceTeamFilter.AMBOS_BANDOS) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Duelo UCI:", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                listOf("WHITE" to "Claras", "BLACK" to "Rojas").forEach { (id, label) ->
+                                    val selected = settings.voiceEngineSide.equals(id, ignoreCase = true)
+                                    Surface(
+                                        color = if (selected) activeTheme.accentColor.copy(alpha = 0.22f) else Obsidian850,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .border(
+                                                width = if (selected) 1.5.dp else 1.dp,
+                                                color = if (selected) activeTheme.accentColor else Obsidian700,
+                                                shape = RoundedCornerShape(8.dp)
+                                            )
+                                            .clickable { onVoiceEngineSideSelect(id) }
+                                            .testTag("settings_voice_engine_${id.lowercase()}")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = label,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (selected) activeTheme.accentColor else TextSecondary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text("Probar voz (jaque):", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            val pieces = listOf(
+                                PieceType.PAWN to "♙",
+                                PieceType.KNIGHT to "♘",
+                                PieceType.BISHOP to "♗",
+                                PieceType.ROOK to "♖",
+                                PieceType.QUEEN to "♕",
+                                PieceType.KING to "♔"
+                            )
+                            pieces.forEach { (type, glyph) ->
+                                Surface(
+                                    color = Obsidian850,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .border(1.dp, Obsidian700, RoundedCornerShape(8.dp))
+                                        .clickable { onPreviewPieceVoice(type) }
+                                        .testTag("settings_voice_preview_${type.name.lowercase()}")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(text = glyph, fontSize = 18.sp, color = TextPrimary)
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (hasCustomRawVoiceClips) {
+                                "Audio: clips res/raw/ (SoundPool cero lag) + fallback TTS"
+                            } else {
+                                "Audio: TTS nativo (QUEUE_FLUSH cero lag) · listo para clips res/raw/"
+                            },
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 9.sp,
+                            color = TextMuted
+                        )
+                    }
+                }
 
                 Spacer(Modifier.height(4.dp))
                 Surface(

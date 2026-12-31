@@ -23,11 +23,14 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PersonSearch
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VoiceOverOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -92,6 +95,8 @@ fun AnnotatedPgnTreePanel(
     blackPlayerName: String = "Rojas",
     onToggleAutoplay: () -> Unit = {},
     onSelectTargetSide: (String) -> Unit = {},
+    pieceVoicesEnabled: Boolean = true,
+    onTogglePieceVoices: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val accent = LocalBoardTheme.current.accentColor
@@ -179,6 +184,17 @@ fun AnnotatedPgnTreePanel(
                     } else {
                         currentSide.label
                     }
+                }
+                IconButton(
+                    onClick = onTogglePieceVoices,
+                    modifier = Modifier.testTag("pgn_reader_voice_mute_btn")
+                ) {
+                    Icon(
+                        imageVector = if (pieceVoicesEnabled) Icons.Default.RecordVoiceOver else Icons.Default.VoiceOverOff,
+                        contentDescription = if (pieceVoicesEnabled) "Silenciar voces" else "Activar voces",
+                        tint = if (pieceVoicesEnabled) NeonViolet else TextMuted,
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
                 Surface(
                     color = if (currentSide == AnalysisTargetSide.AUTO) accent.copy(alpha = 0.14f) else Obsidian800,

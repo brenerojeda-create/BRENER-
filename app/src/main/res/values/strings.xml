@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">NeonChess UCI</string>
+    <string name="app_name">BrenerandNeonChess2028Worldchampion</string>
     <string name="nav_play">Jugar</string>
     <string name="nav_arena">Duelo UCI</string>
     <string name="nav_analysis">Análisis</string>
@@ -14,6 +14,7 @@
     <string name="action_install_engine">Instalar motor / APK</string>
     <string name="action_scan_oex">Buscar APKs OEX</string>
     <string name="action_sound_toggle">Alternar sonidos</string>
+    <string name="action_voice_toggle">Alternar voces épicas</string>
     <string name="action_neon_settings">Estilo neón</string>
     <string name="content_desc_chessboard">Tablero de ajedrez interactivo con bordes de neón</string>
     <string name="content_desc_eval_bar">Barra de evaluación del motor</string>

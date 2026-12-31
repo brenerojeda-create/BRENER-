@@ -6,6 +6,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.NeonChessApp
 import com.example.audio.AmbientTrack
+import com.example.audio.VoiceEventContext
+import com.example.audio.VoiceTeamFilter
 import com.example.chess.BoardSnapshot
 import com.example.chess.CaptureGhost
 import com.example.chess.ChessBoard
@@ -126,7 +128,8 @@ data class AnalysisModeUiState(
     val autoplayArrow: Pair<Int, Int>? = null,
     val autoplayIsVariation: Boolean = false,
     val whitePlayerName: String = "Blancas",
-    val blackPlayerName: String = "Rojas"
+    val blackPlayerName: String = "Rojas",
+    val pgnResult: String = "*"
 )
 
 class ChessViewModel(application: Application) : AndroidViewModel(application) {
@@ -134,6 +137,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = app.repository
     private val preferences = app.preferences
     private val sound = app.soundManager
+    private val voiceEngine = app.pieceVoiceEngine
     private val largePgnRepo = LargePgnRepository(application)
     private val recovery = ActiveSessionRecovery(application)
     private val captureGhostSeq = AtomicLong(1L)
@@ -258,6 +262,8 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 sound.ambientEnabled = s.ambientSoundEnabled
                 sound.audioVolume = s.audioVolume
                 sound.hapticsEnabled = s.hapticsEnabled
+                voiceEngine.enabled = s.pieceVoicesEnabled
+                voiceEngine.volume = s.audioVolume
                 sound.updateAmbientState()
                 if (prevPlayerLimit != s.playerMoveTimeSec &&
                     _playState.value.game.moves.isEmpty() &&
@@ -284,6 +290,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         if (prev == AppTab.ANALYSIS && tab != AppTab.ANALYSIS) {
             stopAutoplay()
         }
+        voiceEngine.stop()
     }
 
     fun clearBanner() {
@@ -431,6 +438,36 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         }
         _bannerMessage.value = "Análisis PGN Full: $detail."
     }
+    fun setPieceVoicesEnabled(enabled: Boolean) = viewModelScope.launch {
+        preferences.setPieceVoicesEnabled(enabled)
+        voiceEngine.enabled = enabled
+        if (!enabled) voiceEngine.stop()
+    }
+    fun togglePieceVoices() {
+        val next = !settings.value.pieceVoicesEnabled
+        setPieceVoicesEnabled(next)
+        _bannerMessage.value = if (next) "Voces épicas activadas." else "Voces épicas silenciadas."
+    }
+    fun setVoiceTeamFilter(filterId: String) = viewModelScope.launch {
+        val filter = VoiceTeamFilter.fromId(filterId)
+        preferences.setVoiceTeamFilter(filter.id)
+        val desc = when (filter) {
+            VoiceTeamFilter.SOLO_MI_LADO -> "Solo mi lado / motor elegido"
+            VoiceTeamFilter.LADO_GANADOR -> "Bando ganador en PGN (ambos en tablas)"
+            VoiceTeamFilter.AMBOS_BANDOS -> "Ambos bandos"
+        }
+        _bannerMessage.value = "Voces: $desc."
+    }
+    fun setVoiceEngineSide(sideId: String) = viewModelScope.launch {
+        val normalized = if (sideId.equals("BLACK", ignoreCase = true)) "BLACK" else "WHITE"
+        preferences.setVoiceEngineSide(normalized)
+        _bannerMessage.value = if (normalized == "BLACK") "Voces Duelo UCI: Rojas." else "Voces Duelo UCI: Claras."
+    }
+    fun previewPieceVoice(pieceType: PieceType) {
+        voiceEngine.volume = settings.value.audioVolume
+        voiceEngine.preview(pieceType, VoiceEventContext.CHECK_OR_MATE)
+    }
+    val hasCustomRawVoiceClips: Boolean get() = voiceEngine.hasRawClips
     // endregion
 
     // region Play vs Engine Mode
@@ -644,9 +681,13 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         val san = board.toSan(move)
         val uci = move.toUci()
         val ghost = captureGhostFor(board, move)
+        val movedPiece = board.pieceAt(move.from)
         board.makeMove(move)
         val snap = board.snapshot(move)
         playSoundForMove(move, snap.status)
+        if (movedPiece != null) {
+            maybeSpeakMoveForPlay(move, movedPiece.type, movedPiece.color, snap.status)
+        }
 
         val rec = MoveRecord(
             move = move,
@@ -740,10 +781,14 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             if (move != null && !_playState.value.game.snapshot.status.isOver) {
                 val san = board.toSan(move)
                 val ghost = captureGhostFor(board, move)
+                val movedPiece = board.pieceAt(move.from)
                 board.makeMove(move)
                 val snap = board.snapshot(move)
                 val info = result.lines.firstOrNull()
                 playSoundForMove(move, snap.status)
+                if (movedPiece != null) {
+                    maybeSpeakMoveForPlay(move, movedPiece.type, movedPiece.color, snap.status)
+                }
                 val rec = MoveRecord(
                     move = move,
                     san = san,
@@ -861,7 +906,8 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 rootMateWhite = null,
                 rootDepth = null,
                 whitePlayerName = "Blancas",
-                blackPlayerName = "Rojas"
+                blackPlayerName = "Rojas",
+                pgnResult = "*"
             )
         }
         _bannerMessage.value = "FEN cargado en Análisis."
@@ -971,10 +1017,14 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val san = b.toSan(move)
                 val ghost = captureGhostFor(b, move)
+                val movedPiece = b.pieceAt(move.from)
                 b.makeMove(move)
                 val snap = b.snapshot(move)
                 val info = result.lines.firstOrNull()
                 playSoundForMove(move, snap.status)
+                if (movedPiece != null) {
+                    maybeSpeakMoveForArena(move, movedPiece.type, movedPiece.color, snap.status)
+                }
                 val rec = MoveRecord(
                     move = move,
                     san = san,
@@ -1039,9 +1089,13 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             if (move != null) {
                 val san = b.toSan(move)
                 val ghost = captureGhostFor(b, move)
+                val movedPiece = b.pieceAt(move.from)
                 b.makeMove(move)
                 val snap = b.snapshot(move)
                 playSoundForMove(move, snap.status)
+                if (movedPiece != null) {
+                    maybeSpeakMoveForArena(move, movedPiece.type, movedPiece.color, snap.status)
+                }
                 val rec = MoveRecord(move, san, move.toUci(), snap.fen, result.lines.firstOrNull()?.scoreCpWhite, result.lines.firstOrNull()?.mateInWhite)
                 _arenaState.update { st ->
                     val next = st.game.moves + rec
@@ -1271,9 +1325,13 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         val san = board.toSan(move)
         val uci = move.toUci()
         val ghost = captureGhostFor(board, move)
+        val movedPiece = board.pieceAt(move.from)
         board.makeMove(move)
         val snap = board.snapshot(move)
         playSoundForMove(move, snap.status)
+        if (movedPiece != null) {
+            maybeSpeakMoveForAnalysis(move, movedPiece.type, movedPiece.color, snap.status)
+        }
 
         // Ensure moveTree stays synced if analysis started from a linear list
         val ensuredTree = if (st.moveTree.isEmpty() && st.game.moves.isNotEmpty()) {
@@ -2015,6 +2073,17 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 if (!step.isReturn && movedRecord != null) {
                     val snapStatus = _analysisState.value.game.snapshot.status
                     playSoundForMove(movedRecord.move, snapStatus)
+                    val curNode = PgnTreeUtils.findNodeById(_analysisState.value.moveTree, step.nodeId)
+                    val movedColor = if (curNode?.isWhiteMove == true) PieceColor.WHITE else PieceColor.BLACK
+                    val preBoard = ChessBoard()
+                    val pieceType = if (curNode != null && preBoard.loadFen(curNode.fenBefore)) {
+                        preBoard.pieceAt(movedRecord.move.from)?.type
+                    } else {
+                        null
+                    }
+                    if (pieceType != null) {
+                        maybeSpeakMoveForAnalysis(movedRecord.move, pieceType, movedColor, snapStatus)
+                    }
                 }
                 _analysisState.update {
                     it.copy(
@@ -2042,6 +2111,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     fun stopAutoplay() {
         autoplayJob?.cancel()
         autoplayJob = null
+        voiceEngine.stop()
         if (_analysisState.value.isAutoplaying || _analysisState.value.autoplayBanner != null) {
             _analysisState.update {
                 it.copy(
@@ -2411,7 +2481,8 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 rootMateWhite = parsed.rootMateWhite,
                 rootDepth = parsed.rootDepth,
                 whitePlayerName = parsed.white,
-                blackPlayerName = parsed.black
+                blackPlayerName = parsed.black,
+                pgnResult = parsed.result.ifBlank { "*" }
             )
         }
         val extra = buildList {
@@ -2626,6 +2697,55 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             move.isCapture -> sound.playCapture()
             else -> sound.playMove()
         }
+    }
+
+    private fun maybeSpeakMoveForPlay(move: ChessMove, pieceType: PieceType, color: PieceColor, statusAfter: GameStatus) {
+        val s = settings.value
+        if (!s.pieceVoicesEnabled) return
+        val filter = VoiceTeamFilter.fromId(s.voiceTeamFilter)
+        val allow = when (filter) {
+            VoiceTeamFilter.AMBOS_BANDOS -> true
+            VoiceTeamFilter.SOLO_MI_LADO, VoiceTeamFilter.LADO_GANADOR -> color == _playState.value.playerColor
+        }
+        if (allow) voiceEngine.speakMove(pieceType, VoiceEventContext.fromMove(move, statusAfter))
+    }
+
+    private fun maybeSpeakMoveForArena(move: ChessMove, pieceType: PieceType, color: PieceColor, statusAfter: GameStatus) {
+        val s = settings.value
+        if (!s.pieceVoicesEnabled) return
+        val filter = VoiceTeamFilter.fromId(s.voiceTeamFilter)
+        val chosenColor = if (s.voiceEngineSide.equals("BLACK", ignoreCase = true)) PieceColor.BLACK else PieceColor.WHITE
+        val allow = when (filter) {
+            VoiceTeamFilter.AMBOS_BANDOS -> true
+            VoiceTeamFilter.SOLO_MI_LADO -> color == chosenColor
+            VoiceTeamFilter.LADO_GANADOR -> when (statusAfter) {
+                GameStatus.CHECKMATE_WHITE_WINS -> color == PieceColor.WHITE
+                GameStatus.CHECKMATE_BLACK_WINS -> color == PieceColor.BLACK
+                else -> color == chosenColor
+            }
+        }
+        if (allow) voiceEngine.speakMove(pieceType, VoiceEventContext.fromMove(move, statusAfter))
+    }
+
+    private fun maybeSpeakMoveForAnalysis(move: ChessMove, pieceType: PieceType, color: PieceColor, statusAfter: GameStatus) {
+        val s = settings.value
+        if (!s.pieceVoicesEnabled) return
+        val st = _analysisState.value
+        val filter = VoiceTeamFilter.fromId(s.voiceTeamFilter)
+        val allow = when (filter) {
+            VoiceTeamFilter.AMBOS_BANDOS -> true
+            VoiceTeamFilter.LADO_GANADOR -> when (st.pgnResult.trim()) {
+                "1-0" -> color == PieceColor.WHITE
+                "0-1" -> color == PieceColor.BLACK
+                else -> true // Tablas o partida abierta: ambos bandos para disfrutar el juego completo
+            }
+            VoiceTeamFilter.SOLO_MI_LADO -> {
+                val target = resolveAnalysisTargetColor(st.whitePlayerName, st.blackPlayerName)
+                    ?: if (st.game.flipped) PieceColor.BLACK else PieceColor.WHITE
+                color == target
+            }
+        }
+        if (allow) voiceEngine.speakMove(pieceType, VoiceEventContext.fromMove(move, statusAfter))
     }
 
     fun buildPgnForSession(
@@ -2884,6 +3004,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         saveActiveSessionNow(force = true)
         autosaveJob?.cancel()
         stopAutoplay()
+        voiceEngine.stop()
         cancelPlayerTimer()
         sound.setForeground(false)
         sessionCache.values.forEach { it.shutdown() }

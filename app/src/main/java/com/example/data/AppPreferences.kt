@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.audio.VoiceTeamFilter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -45,7 +46,10 @@ data class UserSettings(
     val pgnReaderMode: Boolean = false,
     val alwaysShowBestMove: Boolean = false,
     val autoplayDelayMs: Int = 1200,
-    val analysisTargetSide: String = "AUTO"
+    val analysisTargetSide: String = "AUTO",
+    val pieceVoicesEnabled: Boolean = true,
+    val voiceTeamFilter: String = VoiceTeamFilter.SOLO_MI_LADO.id,
+    val voiceEngineSide: String = "WHITE"
 )
 
 class AppPreferences(private val context: Context) {
@@ -71,6 +75,9 @@ class AppPreferences(private val context: Context) {
         val ALWAYS_SHOW_BEST = booleanPreferencesKey("always_show_best_move")
         val AUTOPLAY_DELAY_MS = intPreferencesKey("autoplay_delay_ms")
         val ANALYSIS_TARGET_SIDE = stringPreferencesKey("analysis_target_side")
+        val PIECE_VOICES_ENABLED = booleanPreferencesKey("piece_voices_enabled")
+        val VOICE_TEAM_FILTER = stringPreferencesKey("voice_team_filter")
+        val VOICE_ENGINE_SIDE = stringPreferencesKey("voice_engine_side")
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -95,7 +102,10 @@ class AppPreferences(private val context: Context) {
             pgnReaderMode = prefs[Keys.PGN_READER_MODE] ?: false,
             alwaysShowBestMove = prefs[Keys.ALWAYS_SHOW_BEST] ?: false,
             autoplayDelayMs = prefs[Keys.AUTOPLAY_DELAY_MS] ?: 1200,
-            analysisTargetSide = prefs[Keys.ANALYSIS_TARGET_SIDE] ?: "AUTO"
+            analysisTargetSide = prefs[Keys.ANALYSIS_TARGET_SIDE] ?: "AUTO",
+            pieceVoicesEnabled = prefs[Keys.PIECE_VOICES_ENABLED] ?: true,
+            voiceTeamFilter = prefs[Keys.VOICE_TEAM_FILTER] ?: VoiceTeamFilter.SOLO_MI_LADO.id,
+            voiceEngineSide = prefs[Keys.VOICE_ENGINE_SIDE] ?: "WHITE"
         )
     }
 
@@ -120,4 +130,7 @@ class AppPreferences(private val context: Context) {
     suspend fun setAlwaysShowBestMove(enabled: Boolean) = context.dataStore.edit { it[Keys.ALWAYS_SHOW_BEST] = enabled }
     suspend fun setAutoplayDelayMs(ms: Int) = context.dataStore.edit { it[Keys.AUTOPLAY_DELAY_MS] = ms.coerceIn(500, 4000) }
     suspend fun setAnalysisTargetSide(sideId: String) = context.dataStore.edit { it[Keys.ANALYSIS_TARGET_SIDE] = sideId }
+    suspend fun setPieceVoicesEnabled(enabled: Boolean) = context.dataStore.edit { it[Keys.PIECE_VOICES_ENABLED] = enabled }
+    suspend fun setVoiceTeamFilter(filterId: String) = context.dataStore.edit { it[Keys.VOICE_TEAM_FILTER] = filterId }
+    suspend fun setVoiceEngineSide(sideId: String) = context.dataStore.edit { it[Keys.VOICE_ENGINE_SIDE] = sideId }
 }

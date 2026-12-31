@@ -28,8 +28,10 @@ import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.VoiceOverOff
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Memory
@@ -64,6 +66,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -225,28 +228,29 @@ fun NeonChessRoot(
                                 }
                             }
                             Text(
-                                text = "NeonChess",
-                                style = MaterialTheme.typography.titleLarge,
+                                text = "BrenerandNeonChess2028Worldchampion",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontSize = 12.sp,
+                                letterSpacing = (-0.3).sp,
                                 fontWeight = FontWeight.Bold,
-                                color = TextPrimary
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                            Surface(
-                                color = NeonViolet.copy(alpha = 0.18f),
-                                shape = RoundedCornerShape(6.dp),
-                                modifier = Modifier.border(0.8.dp, NeonViolet.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
-                            ) {
-                                Text(
-                                    text = "UCI",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp,
-                                    color = NeonViolet,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                )
-                            }
                         }
                     },
                     actions = {
+                        IconButton(
+                            onClick = vm::togglePieceVoices,
+                            modifier = Modifier.testTag("toggle_voice_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (settings.pieceVoicesEnabled) Icons.Default.RecordVoiceOver else Icons.Default.VoiceOverOff,
+                                contentDescription = stringResource(R.string.action_voice_toggle),
+                                tint = if (settings.pieceVoicesEnabled) NeonViolet else TextSecondary
+                            )
+                        }
                         IconButton(
                             onClick = { vm.setSoundEnabled(!settings.soundEnabled) },
                             modifier = Modifier.testTag("toggle_sound_btn")
@@ -389,6 +393,7 @@ fun NeonChessRoot(
                         onSaveAnalysisPgn = vm::saveCurrentAnalysisToPgn,
                         onToggleAutoplay = vm::toggleAutoplay,
                         onSelectTargetSide = vm::setAnalysisTargetSide,
+                        onTogglePieceVoices = vm::togglePieceVoices,
                         activeLargeDb = activeLargeDb,
                         activeLargeDbIndex = activeLargeDbGameIndex,
                         activeFilterSummary = activeFilterSummary,
@@ -462,6 +467,11 @@ fun NeonChessRoot(
                 onAlwaysShowBestToggle = vm::setAlwaysShowBestMove,
                 onAutoplayDelayChange = vm::setAutoplayDelayMs,
                 onAnalysisTargetSideSelect = vm::setAnalysisTargetSide,
+                onPieceVoicesToggle = vm::setPieceVoicesEnabled,
+                onVoiceTeamFilterSelect = vm::setVoiceTeamFilter,
+                onVoiceEngineSideSelect = vm::setVoiceEngineSide,
+                onPreviewPieceVoice = vm::previewPieceVoice,
+                hasCustomRawVoiceClips = vm.hasCustomRawVoiceClips,
                 onDismiss = { showAppearanceDialog = false }
             )
         }
